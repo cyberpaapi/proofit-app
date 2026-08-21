@@ -284,12 +284,9 @@ export async function generateStructuredPdf(
   let currentElementHeader: { name: string; condition: string | undefined } | null = null;
   let imageCounter = 0;
   const contentPageNumbers = new Set<number>();
-  const selectPage = (pageNumber: number) => {
-    if (getPage() !== pageNumber) doc.setPage(pageNumber);
-  };
 
-  const renderContentPageChrome = (pageNumber: number) => {
-    selectPage(pageNumber);
+  const renderContentPageChrome = () => {
+    const pageNumber = getPage();
     contentPageNumbers.add(pageNumber);
 
     if (watermarkAsset) {
@@ -310,11 +307,10 @@ export async function generateStructuredPdf(
         watermarkBox.height
       );
     }
-    renderContentPageFrame(pageNumber);
+    renderContentPageFrame();
   };
 
-  const renderContentPageFrame = (pageNumber: number) => {
-    selectPage(pageNumber);
+  const renderContentPageFrame = () => {
     doc.setLineWidth(0.6);
     doc.setDrawColor(...ORANGE);
     doc.line(MARGIN, HEADER_LINE_Y, PAGE_W - MARGIN, HEADER_LINE_Y);
@@ -338,6 +334,11 @@ export async function generateStructuredPdf(
         logoBox.height
       );
     }
+
+    doc.setFontSize(7);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(150, 150, 150);
+    doc.text("ProofIT AI (c) 2026", MARGIN, FOOTER_TEXT_Y);
   };
 
   const repeatContinuationContext = () => {
@@ -348,7 +349,7 @@ export async function generateStructuredPdf(
   const ensureSpace = (need: number) => {
     if (y + need > CONTENT_END_Y) {
       doc.addPage();
-      renderContentPageChrome(getPage());
+      renderContentPageChrome();
       y = CONTENT_START_Y;
       repeatContinuationContext();
     }
@@ -954,7 +955,7 @@ export async function generateStructuredPdf(
   }
 
   doc.addPage();
-  renderContentPageChrome(getPage());
+  renderContentPageChrome();
   y = CONTENT_START_Y;
   addText("INSPECTION LEDGER", 16, { bold: true, color: [15, 23, 42], align: "center", gap: 1.5 });
   y += 6;
@@ -1021,12 +1022,12 @@ export async function generateStructuredPdf(
   const tocPages = [tocPage];
   for (let index = 0; index < extraTocPages; index++) {
     doc.addPage();
-    renderContentPageChrome(getPage());
+    renderContentPageChrome();
     tocPages.push(getPage());
   }
 
   doc.addPage();
-  renderContentPageChrome(getPage());
+  renderContentPageChrome();
   y = CONTENT_START_Y;
   const sectionPages: { title: string; page: number; elements?: any[] }[] = [];
   sectionPages.push({ title: "0.0 Executive Summary", page: getPage() });
@@ -1043,7 +1044,7 @@ export async function generateStructuredPdf(
   for (let roomIndex = 0; roomIndex < (reportData.rooms || []).length; roomIndex++) {
     const room = reportData.rooms[roomIndex];
     doc.addPage();
-    renderContentPageChrome(getPage());
+    renderContentPageChrome();
     y = CONTENT_START_Y;
     currentSectionHeader = `${roomIndex + 1}.0 ${stripStars(room.name || "").toUpperCase()}`;
     currentElementHeader = null;
@@ -1151,11 +1152,12 @@ export async function generateStructuredPdf(
   for (let pageNumber = 1; pageNumber <= totalPages; pageNumber++) {
     doc.setPage(pageNumber);
     if (pageNumber === 1 || pageNumber === closingPageNumber) continue;
-    if (contentPageNumbers.has(pageNumber)) renderContentPageFrame(pageNumber);
     doc.setFontSize(7);
     doc.setFont("helvetica", "normal");
     doc.setTextColor(150, 150, 150);
-    doc.text("ProofIT AI (c) 2026", MARGIN, FOOTER_TEXT_Y);
+    if (!contentPageNumbers.has(pageNumber)) {
+      doc.text("ProofIT AI (c) 2026", MARGIN, FOOTER_TEXT_Y);
+    }
     doc.text(`Page ${pageNumber} of ${totalPages}`, PAGE_W - MARGIN, FOOTER_TEXT_Y, { align: "right" });
   }
 
