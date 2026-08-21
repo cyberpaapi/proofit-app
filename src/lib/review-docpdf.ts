@@ -284,9 +284,12 @@ export async function generateStructuredPdf(
   let currentElementHeader: { name: string; condition: string | undefined } | null = null;
   let imageCounter = 0;
   const contentPageNumbers = new Set<number>();
+  const selectPage = (pageNumber: number) => {
+    if (getPage() !== pageNumber) doc.setPage(pageNumber);
+  };
 
   const renderContentPageChrome = (pageNumber: number) => {
-    doc.setPage(pageNumber);
+    selectPage(pageNumber);
     contentPageNumbers.add(pageNumber);
 
     if (watermarkAsset) {
@@ -307,11 +310,11 @@ export async function generateStructuredPdf(
         watermarkBox.height
       );
     }
-
+    renderContentPageFrame(pageNumber);
   };
 
   const renderContentPageFrame = (pageNumber: number) => {
-    doc.setPage(pageNumber);
+    selectPage(pageNumber);
     doc.setLineWidth(0.6);
     doc.setDrawColor(...ORANGE);
     doc.line(MARGIN, HEADER_LINE_Y, PAGE_W - MARGIN, HEADER_LINE_Y);
