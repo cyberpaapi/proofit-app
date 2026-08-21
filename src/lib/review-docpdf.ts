@@ -109,32 +109,62 @@ export async function generateStructuredPdf(
       img.src = dataUrl;
     });
 
-  const preparePdfImage = async (dataUrl: string | undefined, opacity = 1) => {
+  const preparePdfImage = async (
+    dataUrl: string | undefined,
+    opacity = 1,
+    options?: {
+      preferJpeg?: boolean;
+      jpegQuality?: number;
+      maxDimension?: number;
+      maxPixels?: number;
+    }
+  ) => {
     if (!dataUrl) return null;
     const image = await loadImageElement(dataUrl);
 
+    const sourceWidth = image.naturalWidth || image.width;
+    const sourceHeight = image.naturalHeight || image.height;
+    const maxDimension = options?.maxDimension ?? 2200;
+    const maxPixels = options?.maxPixels ?? 3_200_000;
+    const scale = Math.min(
+      1,
+      maxDimension / Math.max(sourceWidth, sourceHeight),
+      Math.sqrt(maxPixels / Math.max(1, sourceWidth * sourceHeight))
+    );
     const canvas = document.createElement("canvas");
-    canvas.width = image.naturalWidth || image.width;
-    canvas.height = image.naturalHeight || image.height;
+    canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+    canvas.height = Math.max(1, Math.round(sourceHeight * scale));
     const ctx = canvas.getContext("2d");
 
     if (!ctx) return null;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (options?.preferJpeg) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
     ctx.globalAlpha = opacity;
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
+    const format = options?.preferJpeg ? "JPEG" : "PNG";
+    const mimeType = options?.preferJpeg ? "image/jpeg" : "image/png";
+
     return {
-      dataUrl: canvas.toDataURL("image/png"),
-      format: "PNG" as const,
+      dataUrl: canvas.toDataURL(mimeType, options?.jpegQuality ?? 0.86),
+      format: format as "PNG" | "JPEG",
       width: canvas.width,
       height: canvas.height,
     };
   };
 
-  const safePreparePdfImage = async (dataUrl: string | undefined, opacity = 1) => {
+  const safePreparePdfImage = async (
+    dataUrl: string | undefined,
+    opacity = 1,
+    options?: Parameters<typeof preparePdfImage>[2]
+  ) => {
     try {
-      return await preparePdfImage(dataUrl, opacity);
+      return await preparePdfImage(dataUrl, opacity, options);
     } catch {
       return null;
     }
@@ -224,7 +254,7 @@ export async function generateStructuredPdf(
     address: reportData?.propertyAddress,
   });
   const coverTitleX = ((coverPage.titleXPercent ?? 50) / 100) * PAGE_W;
-  const coverTitleY = ((coverPage.titleYPercent ?? 11) / 100) * PAGE_H;
+  const coverTitleY = ((coverPage.titleYPercent ?? 18) / 100) * PAGE_H;
   const coverTitleFontSize = coverPage.titleFontSize ?? 24;
   const coverDetailsX = ((coverPage.detailsXPercent ?? 50) / 100) * PAGE_W;
   const requestedCoverImageX = ((coverPage.imageXPercent ?? 27) / 100) * PAGE_W;
@@ -234,16 +264,16 @@ export async function generateStructuredPdf(
   const coverImageX = Math.min(Math.max(8, requestedCoverImageX), PAGE_W - 18);
   const coverImageW = Math.min(requestedCoverImageW, PAGE_W - coverImageX - 8);
   const coverImageH = Math.min(requestedCoverImageH, PAGE_H - coverImageY - 28);
-  const coverDetailsY = ((coverPage.detailsYPercent ?? 60) / 100) * PAGE_H;
+  const coverDetailsY = ((coverPage.detailsYPercent ?? 84) / 100) * PAGE_H;
   const headerAddress = stripStars(reportData.propertyAddress || coverPage.address || "Not specified");
 
   const [logoAsset, watermarkAsset, coverTemplateAsset, coverImageAsset, disclaimerPageAsset, closingPageAsset] = await Promise.all([
-    safePreparePdfImage(branding.logoDataUrl),
-    safePreparePdfImage(branding.watermarkDataUrl, branding.watermarkOpacity ?? 0.1),
-    safePreparePdfImage("/cover-template.png"),
-    safePreparePdfImage(coverPage.masterImageDataUrl),
-    safePreparePdfImage(REPORT_DISCLAIMER_PAGE_IMAGE_SRC),
-    safePreparePdfImage(REPORT_CLOSING_PAGE_IMAGE_SRC),
+    safePreparePdfImage(branding.logoDataUrl, 1, { maxDimension: 1200, maxPixels: 1_000_000 }),
+    safePreparePdfImage(branding.watermarkDataUrl, branding.watermarkOpacity ?? 0.1, { maxDimension: 1600, maxPixels: 1_800_000 }),
+    safePreparePdfImage("/cover-template.png", 1, { preferJpeg: true, jpegQuality: 0.88, maxDimension: 2000, maxPixels: 3_000_000 }),
+    safePreparePdfImage(coverPage.masterImageDataUrl, 1, { preferJpeg: true, jpegQuality: 0.82, maxDimension: 1800, maxPixels: 2_200_000 }),
+    safePreparePdfImage(REPORT_DISCLAIMER_PAGE_IMAGE_SRC, 1, { preferJpeg: true, jpegQuality: 0.9, maxDimension: 2200, maxPixels: 3_600_000 }),
+    safePreparePdfImage(REPORT_CLOSING_PAGE_IMAGE_SRC, 1, { preferJpeg: true, jpegQuality: 0.88, maxDimension: 2000, maxPixels: 3_000_000 }),
   ]);
 
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
@@ -253,9 +283,11 @@ export async function generateStructuredPdf(
   let currentSectionHeader: string | null = null;
   let currentElementHeader: { name: string; condition: string | undefined } | null = null;
   let imageCounter = 0;
+  const contentPageNumbers = new Set<number>();
 
   const renderContentPageChrome = (pageNumber: number) => {
     doc.setPage(pageNumber);
+    contentPageNumbers.add(pageNumber);
 
     if (watermarkAsset) {
       const watermarkBox = fitImage(
@@ -276,6 +308,10 @@ export async function generateStructuredPdf(
       );
     }
 
+  };
+
+  const renderContentPageFrame = (pageNumber: number) => {
+    doc.setPage(pageNumber);
     doc.setLineWidth(0.6);
     doc.setDrawColor(...ORANGE);
     doc.line(MARGIN, HEADER_LINE_Y, PAGE_W - MARGIN, HEADER_LINE_Y);
@@ -1112,6 +1148,7 @@ export async function generateStructuredPdf(
   for (let pageNumber = 1; pageNumber <= totalPages; pageNumber++) {
     doc.setPage(pageNumber);
     if (pageNumber === 1 || pageNumber === closingPageNumber) continue;
+    if (contentPageNumbers.has(pageNumber)) renderContentPageFrame(pageNumber);
     doc.setFontSize(7);
     doc.setFont("helvetica", "normal");
     doc.setTextColor(150, 150, 150);

@@ -415,7 +415,7 @@ export const normalizeCoverPage = (
       ? Math.min(40, Math.max(4, value.titleYPercent))
       : typeof fallbacks?.titleYPercent === 'number'
         ? Math.min(40, Math.max(4, fallbacks.titleYPercent))
-        : 11,
+        : 18,
   titleFontSize:
     typeof value?.titleFontSize === 'number'
       ? Math.min(48, Math.max(16, value.titleFontSize))
@@ -433,7 +433,7 @@ export const normalizeCoverPage = (
       ? Math.min(92, Math.max(0, value.detailsYPercent))
       : typeof fallbacks?.detailsYPercent === 'number'
         ? Math.min(92, Math.max(0, fallbacks.detailsYPercent))
-        : 60,
+        : 84,
   inspectedOn: value?.inspectedOn || fallbacks?.inspectedOn || '',
   inspectedBy: value?.inspectedBy || fallbacks?.inspectedBy || '',
   address: value?.address || fallbacks?.address || '',
