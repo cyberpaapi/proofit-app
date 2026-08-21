@@ -906,8 +906,8 @@ ${reportContext}`;
                       min="4"
                       max="40"
                       step="1"
-                      value={reportData?.coverPage?.titleYPercent ?? 11}
-                      onChange={(e) => handleCoverLayoutChange("titleYPercent", Number(e.target.value || 11))}
+                      value={reportData?.coverPage?.titleYPercent ?? 18}
+                      onChange={(e) => handleCoverLayoutChange("titleYPercent", Number(e.target.value || 18))}
                       className="bg-slate-50 border-transparent focus:border-orange-600 focus:ring-0"
                     />
                   </div>
@@ -948,8 +948,8 @@ ${reportContext}`;
                       min="0"
                       max="92"
                       step="1"
-                      value={reportData?.coverPage?.detailsYPercent ?? 60}
-                      onChange={(e) => handleCoverLayoutChange("detailsYPercent", Number(e.target.value || 60))}
+                      value={reportData?.coverPage?.detailsYPercent ?? 84}
+                      onChange={(e) => handleCoverLayoutChange("detailsYPercent", Number(e.target.value || 84))}
                       className="bg-slate-50 border-transparent focus:border-orange-600 focus:ring-0"
                     />
                   </div>

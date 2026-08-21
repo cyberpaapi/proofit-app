@@ -20,14 +20,14 @@ export function ReportCover({ coverPage, branding, className }: ReportCoverProps
       }, []);
 
   const titleX = coverPage.titleXPercent ?? 50;
-  const titleY = coverPage.titleYPercent ?? 11;
+  const titleY = coverPage.titleYPercent ?? 18;
   const titleFontSize = coverPage.titleFontSize ?? 24;
   const imageWidth = coverPage.imageWidthPercent ?? 46;
   const imageHeight = coverPage.imageHeightPercent ?? 28;
   const imageLeft = Math.min(90 - imageWidth, coverPage.imageXPercent ?? 27);
   const imageTop = coverPage.imageYPercent ?? 21;
   const detailsX = coverPage.detailsXPercent ?? 50;
-  const detailsTop = coverPage.detailsYPercent ?? 60;
+  const detailsTop = coverPage.detailsYPercent ?? 84;
   const inspectedOnLines = chunkWords(coverPage.inspectedOn || "-", 5);
   const inspectedByLines = chunkWords(coverPage.inspectedBy || "-", 5);
   const inspectedAtLines = chunkWords(coverPage.address || "-", 5);
