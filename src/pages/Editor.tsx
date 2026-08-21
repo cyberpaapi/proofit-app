@@ -1439,7 +1439,7 @@ ${reportContext}`;
                   ))}
                   
                   <Button 
-                    className="w-full mt-4 bg-orange-600 text-white hover:bg-orange-700 shadow-sm"
+                    className="w-full mt-4 bg-orange-700 text-white hover:bg-orange-800 shadow-sm"
                     onClick={() => addElement(roomIndex)}
                   >
                     <PlusCircle className="w-4 h-4 mr-2" />
@@ -1672,7 +1672,7 @@ ${reportContext}`;
           <Button
             type="button"
             onClick={() => void saveDraftAfterFlush()}
-            className="rounded-full bg-orange-600 px-5 text-white shadow-lg hover:bg-orange-700"
+            className="rounded-full bg-orange-700 px-5 text-white shadow-lg hover:bg-orange-800"
           >
             <Save className="mr-2 h-4 w-4" />
             Save Draft

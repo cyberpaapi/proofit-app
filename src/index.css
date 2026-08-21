@@ -55,18 +55,18 @@
     --card-foreground: #09090b;
     --popover: #ffffff;
     --popover-foreground: #09090b;
-    --primary: #18181b;
-    --primary-foreground: #fafafa;
+    --primary: #c2410c;
+    --primary-foreground: #ffffff;
     --secondary: #f4f4f5;
     --secondary-foreground: #18181b;
     --muted: #f4f4f5;
     --muted-foreground: #71717a;
-    --accent: #f4f4f5;
-    --accent-foreground: #18181b;
+    --accent: #fff7ed;
+    --accent-foreground: #9a3412;
     --destructive: #ef4444;
     --border: #e4e4e7;
     --input: #e4e4e7;
-    --ring: #a1a1aa;
+    --ring: #c2410c;
     --chart-1: #e11d48;
     --chart-2: #0284c7;
     --chart-3: #10b981;
@@ -75,12 +75,12 @@
     --radius: 0.625rem;
     --sidebar: #fafafa;
     --sidebar-foreground: #09090b;
-    --sidebar-primary: #18181b;
-    --sidebar-primary-foreground: #fafafa;
-    --sidebar-accent: #f4f4f5;
-    --sidebar-accent-foreground: #18181b;
+    --sidebar-primary: #c2410c;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #fff7ed;
+    --sidebar-accent-foreground: #9a3412;
     --sidebar-border: #e4e4e7;
-    --sidebar-ring: #a1a1aa;
+    --sidebar-ring: #c2410c;
 }
 
 .dark {
@@ -90,18 +90,18 @@
     --card-foreground: #fafafa;
     --popover: #18181b;
     --popover-foreground: #fafafa;
-    --primary: #fafafa;
-    --primary-foreground: #18181b;
+    --primary: #fb923c;
+    --primary-foreground: #1c1917;
     --secondary: #27272a;
     --secondary-foreground: #fafafa;
     --muted: #27272a;
     --muted-foreground: #a1a1aa;
-    --accent: #27272a;
-    --accent-foreground: #fafafa;
+    --accent: #431407;
+    --accent-foreground: #ffedd5;
     --destructive: #7f1d1d;
     --border: rgba(255,255,255,0.1);
     --input: rgba(255,255,255,0.15);
-    --ring: #71717a;
+    --ring: #fb923c;
     --chart-1: #e11d48;
     --chart-2: #0284c7;
     --chart-3: #10b981;
@@ -109,12 +109,12 @@
     --chart-5: #f97316;
     --sidebar: #18181b;
     --sidebar-foreground: #fafafa;
-    --sidebar-primary: #3b82f6;
-    --sidebar-primary-foreground: #fafafa;
-    --sidebar-accent: #27272a;
-    --sidebar-accent-foreground: #fafafa;
+    --sidebar-primary: #fb923c;
+    --sidebar-primary-foreground: #1c1917;
+    --sidebar-accent: #431407;
+    --sidebar-accent-foreground: #ffedd5;
     --sidebar-border: rgba(255,255,255,0.1);
-    --sidebar-ring: #71717a;
+    --sidebar-ring: #fb923c;
 }
 
 @layer base {

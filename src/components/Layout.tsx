@@ -74,7 +74,7 @@ export function Layout() {
       <header className="bg-white border-b border-slate-200 flex justify-between items-center px-4 sm:px-6 h-16 shrink-0 sticky top-0 z-50">
         <div className="flex items-center gap-8 h-full">
           <span className="text-xl font-bold tracking-tight">
-            <span className="text-blue-600">ProofIT</span> <span className="text-slate-800">AI</span>
+            <span className="text-orange-700">ProofIT</span> <span className="text-slate-800">AI</span>
           </span>
           <nav className="hidden md:flex items-center h-full gap-6">
             <NavLink
@@ -83,8 +83,8 @@ export function Layout() {
                 cn(
                   "text-sm font-medium transition-colors h-full flex items-center border-b-2",
                   isActive
-                    ? "text-blue-700 border-blue-600"
-                    : "text-slate-500 border-transparent hover:text-blue-600"
+                    ? "text-orange-700 border-orange-600"
+                    : "text-slate-500 border-transparent hover:text-orange-700"
                 )
               }
             >
@@ -96,8 +96,8 @@ export function Layout() {
                 cn(
                   "text-sm font-medium transition-colors h-full flex items-center border-b-2",
                   isActive
-                    ? "text-blue-700 border-blue-600"
-                    : "text-slate-500 border-transparent hover:text-blue-600"
+                    ? "text-orange-700 border-orange-600"
+                    : "text-slate-500 border-transparent hover:text-orange-700"
                 )
               }
             >
@@ -109,8 +109,8 @@ export function Layout() {
                 cn(
                   "text-sm font-medium transition-colors h-full flex items-center border-b-2",
                   isActive
-                    ? "text-blue-700 border-blue-600"
-                    : "text-slate-500 border-transparent hover:text-blue-600"
+                    ? "text-orange-700 border-orange-600"
+                    : "text-slate-500 border-transparent hover:text-orange-700"
                 )
               }
             >
@@ -223,7 +223,7 @@ function SidebarLink({
       className={cn(
         "flex items-center gap-3 px-4 py-3 rounded-lg cursor-pointer transition-colors",
         active
-          ? "bg-white text-blue-700 shadow-sm"
+          ? "bg-white text-orange-700 shadow-sm"
           : "text-slate-600 hover:bg-slate-200/50"
       )}
     >
