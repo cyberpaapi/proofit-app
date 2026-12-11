@@ -73,3 +73,12 @@ npx vercel link
 npx vercel env pull .env.local
 npm run dev:cloud
 ```
+
+## How cloud saves are protected
+
+- Every cloud save of a report is written as a new file under `proofit/reports/<reportId>/`; saved files are never overwritten in place.
+- The shared index (`proofit/workspace.json`) stores a revision number per report. A save is accepted only if the computer was working from the current revision. A save from an out-of-date copy is refused, kept as a "Not merged" copy, and the user is asked to load the latest version.
+- Index writes are compare-and-swap (ETag), so two computers saving at the same time cannot drop each other's changes.
+- Opening a report always loads the newest revision. Edits on a computer that never reached the cloud are uploaded automatically if nobody else changed the report, or kept as a "Not merged" copy if someone did.
+- Dashboard → View → **Previous versions** lists the saved copies (up to 5, one per editing session per 15 minutes, plus up to 3 "Not merged" copies) with a Restore button. Limits are constants at the top of `src/lib/cloud-workspace.ts`.
+- After deploying a change to the cloud data layout, bump `CLIENT_VERSION` / `MIN_CLIENT_VERSION`; tabs still running old code are refused and show "Reload to keep saving".

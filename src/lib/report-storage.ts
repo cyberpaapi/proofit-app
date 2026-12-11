@@ -1,4 +1,5 @@
-import { queueCloudReportSync } from './cloud-workspace';
+import { getSessionRevision, isReportSyncQueued, queueCloudReportSync, setSessionRevision, type ReportVersion } from './cloud-workspace';
+import { SESSION_ID, createSaveStamp, getSyncMeta, removeSyncMeta, setSyncMeta } from './sync-meta';
 
 export interface ExtractedReportInfo {
   address: string;
@@ -19,6 +20,12 @@ export interface ReportHistoryEntry {
   sourceFileName?: string;
   cloudPath?: string;
   updatedAt?: string;
+  /** Cloud revision counter; bumped on every accepted cloud save. */
+  revision?: number;
+  /** Computer that made the latest accepted cloud save. */
+  updatedBy?: string;
+  /** Saved copies kept in the cloud, newest first. */
+  versions?: ReportVersion[];
 }
 
 export interface ReportCoverPage {
@@ -506,6 +513,11 @@ export const normalizeHistoryEntry = (value: any): ReportHistoryEntry => {
     sourceFileName: value?.sourceFileName,
     cloudPath: typeof value?.cloudPath === 'string' ? value.cloudPath : undefined,
     updatedAt: typeof value?.updatedAt === 'string' ? value.updatedAt : undefined,
+    revision: Number.isFinite(Number(value?.revision)) && value?.revision !== undefined && value?.revision !== null ? Number(value.revision) : undefined,
+    updatedBy: typeof value?.updatedBy === 'string' ? value.updatedBy : undefined,
+    versions: Array.isArray(value?.versions)
+      ? value.versions.filter((version: any) => version && typeof version.path === 'string')
+      : undefined,
   };
 };
 
@@ -815,6 +827,7 @@ export const replaceReportRecords = async (records: Record<string, any>) => {
 export const deleteReportRecord = async (reportId: string | undefined) => {
   const normalizedId = sanitizeReportId(reportId);
   if (!normalizedId) return;
+  removeSyncMeta(normalizedId);
 
   await ensureReportStorageReady();
 
@@ -922,7 +935,15 @@ export const loadCurrentReport = async () => {
   return normalizeReportRecord(report, { preferredId: activeReportId || report?.reportId });
 };
 
-export const saveCurrentReport = async (report: any) => {
+/**
+ * Saves a report in this browser and makes it the report being edited.
+ *
+ * Normal saves are edits: they are marked as "not in the cloud yet" and queued
+ * for upload. Pass `fromCloudRevision` when the report was just downloaded from
+ * the cloud: the local copy is then recorded as identical to that cloud
+ * revision and nothing is uploaded.
+ */
+export const saveCurrentReport = async (report: any, options?: { fromCloudRevision?: number }) => {
   const currentStoredReport = safeParse<any | null>(localStorage.getItem(CURRENT_REPORT_KEY), null);
   const activeReportId = sanitizeReportId(localStorage.getItem(ACTIVE_REPORT_ID_KEY));
   const normalized = await saveReportRecord(report, {
@@ -945,11 +966,47 @@ export const saveCurrentReport = async (report: any) => {
   localStorage.setItem(ACTIVE_REPORT_ID_KEY, normalized.reportId);
   const nextHistory = syncReportToHistory(normalized);
   const historyEntry = nextHistory.find((entry) => entry.id === normalized.reportId);
-  if (historyEntry) {
-    queueCloudReportSync(normalized, historyEntry, loadReportBranding());
+
+  if (typeof options?.fromCloudRevision === 'number') {
+    setSessionRevision(normalized.reportId, options.fromCloudRevision);
+    setSyncMeta(normalized.reportId, {
+      baseRevision: options.fromCloudRevision,
+      dirty: false,
+      session: SESSION_ID,
+      savedAt: new Date().toISOString(),
+    });
+  } else {
+    const stamp = createSaveStamp();
+    setSyncMeta(normalized.reportId, {
+      baseRevision: getSessionRevision(normalized.reportId),
+      dirty: true,
+      stamp,
+      session: SESSION_ID,
+      savedAt: new Date().toISOString(),
+    });
+    if (historyEntry) {
+      queueCloudReportSync(normalized, historyEntry, stamp);
+    }
   }
   emitReportStorageUpdated();
   return normalized;
+};
+
+/**
+ * Re-queues the upload of a report whose local edits never reached the cloud
+ * (closed tab, lost connection, expired sign-in).
+ */
+export const resumeReportCloudSync = (report: any) => {
+  const normalized = normalizeReportRecord(report);
+  const meta = getSyncMeta(normalized.reportId);
+  if (!meta?.dirty) return false;
+  // This tab is already uploading (or about to upload) these edits.
+  if (isReportSyncQueued(normalized.reportId)) return true;
+  const history = syncReportToHistory(normalized);
+  const historyEntry = history.find((entry) => entry.id === normalized.reportId);
+  if (!historyEntry) return false;
+  queueCloudReportSync(normalized, historyEntry, meta.stamp);
+  return true;
 };
 
 export const clearCurrentReport = () => {

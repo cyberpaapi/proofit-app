@@ -10,6 +10,7 @@ import {
   normalizeConditionLabels,
   normalizeCoverPage,
 } from "@/lib/report-storage";
+import { prepareReportForEditing } from "@/lib/report-sync";
 import { REPORT_CLOSING_PAGE_IMAGE_SRC } from "@/lib/report-assets";
 import { REPORT_DISCLAIMER_PAGE_IMAGE_SRC } from "@/lib/report-assets";
 import { renderOptimizedReportImage } from "@/lib/export-image";
@@ -106,7 +107,16 @@ export function Review() {
     let cancelled = false;
 
     void (async () => {
-      const report = await loadCurrentReport();
+      let report = await loadCurrentReport();
+      if (report?.reportId) {
+        try {
+          // Export the latest saved version, not an out-of-date copy left on this computer.
+          const prepared = await prepareReportForEditing(report.reportId);
+          if (prepared.report) report = prepared.report;
+        } catch (error) {
+          console.error("Unable to check the cloud for the latest version", error);
+        }
+      }
       if (report && !cancelled) {
         setReportData(removeStarsRecursively(report));
       }

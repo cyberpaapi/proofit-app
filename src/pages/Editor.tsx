@@ -20,6 +20,16 @@ import {
   saveCurrentReport,
   saveReportBranding,
 } from "@/lib/report-storage";
+import {
+  getCloudSyncState,
+  getReportConflict,
+  hasPendingCloudSync,
+  pushCloudBranding,
+  type CloudSyncState,
+  type ReportConflictInfo,
+} from "@/lib/cloud-workspace";
+import { prepareReportForEditing } from "@/lib/report-sync";
+import { useCloud } from "@/components/CloudGate";
 import { normalizeRichTextValue, richTextToPlainText } from "@/lib/rich-text";
 
 const removeStarsRecursively = (obj: any): any => {
@@ -167,35 +177,115 @@ export function Editor() {
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [branding, setBranding] = useState(() => loadReportBranding());
+  const cloud = useCloud();
+  const [isPreparing, setIsPreparing] = useState(true);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  const [cloudState, setCloudState] = useState<CloudSyncState>(() => getCloudSyncState());
+  const [cloudSavedAt, setCloudSavedAt] = useState<Date | null>(null);
+  const [conflict, setConflict] = useState<ReportConflictInfo | null>(null);
+  const [loadNonce, setLoadNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setIsPreparing(true);
 
     void (async () => {
-      const report = await loadCurrentReport();
-      if (!report || cancelled) return;
+      let report = await loadCurrentReport();
+      if (report?.reportId) {
+        try {
+          // Never start editing an out-of-date copy: check the cloud for a newer revision first.
+          const prepared = await prepareReportForEditing(report.reportId);
+          if (prepared.report) report = prepared.report;
+          if (!cancelled) {
+            setCloudNotice(prepared.recoveryCopySaved
+              ? "Someone saved newer work on this report from another computer. You now have that latest version. The unsaved changes that were on this computer are kept on the Dashboard under Report details → Previous versions."
+              : null);
+          }
+        } catch (error) {
+          console.error("Unable to check the cloud for the latest version", error);
+          if (!cancelled) setCloudNotice("Could not check the cloud for a newer version of this report. You are editing the copy stored on this computer.");
+        }
+      }
+      if (cancelled) return;
+      setIsPreparing(false);
+      if (!report) return;
 
       const cleanedReport = removeStarsRecursively(report);
+      pendingSaveRef.current = null;
       reportDataRef.current = cleanedReport;
       setReportData(cleanedReport);
+      setConflict(getReportConflict(cleanedReport.reportId));
     })();
 
     return () => {
       cancelled = true;
     };
+  }, [loadNonce]);
+
+  useEffect(() => {
+    const handleSyncState = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail || {};
+      if (detail.state) setCloudState(detail.state);
+      const currentId = reportDataRef.current?.reportId;
+      if (detail.state === "conflict" && currentId && detail.reportId === currentId) {
+        setConflict({ reportId: currentId, by: detail.by, at: detail.at });
+      }
+    };
+    const handleReportSaved = (event: Event) => {
+      const entry = (event as CustomEvent)?.detail?.entry;
+      if (entry?.id && entry.id === reportDataRef.current?.reportId) setCloudSavedAt(new Date());
+    };
+    window.addEventListener("proofit-cloud-sync-state", handleSyncState);
+    window.addEventListener("proofit-cloud-report-saved", handleReportSaved);
+    return () => {
+      window.removeEventListener("proofit-cloud-sync-state", handleSyncState);
+      window.removeEventListener("proofit-cloud-report-saved", handleReportSaved);
+    };
   }, []);
+
+  const loadLatestVersion = async () => {
+    // Keep anything typed here in the copy on this computer first; it is filed as a recovery copy when the latest version loads.
+    flushRichTextEditors();
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    if (pendingSaveRef.current) await saveDraftNow();
+    pendingSaveRef.current = null;
+    setConflict(null);
+    setReportData(null);
+    reportDataRef.current = null;
+    setLoadNonce((value) => value + 1);
+  };
 
   useEffect(() => {
     reportDataRef.current = reportData;
   }, [reportData]);
 
+  const localSavesInFlightRef = useRef(0);
+  const isPreparingRef = useRef(true);
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      void saveDraftNow();
+    isPreparingRef.current = isPreparing;
+  }, [isPreparing]);
+
+  useEffect(() => {
+    // An idle tab must never write: only save when there are edits that have not been saved yet.
+    const saveIfDirty = () => {
+      flushRichTextEditors();
+      window.setTimeout(() => {
+        if (pendingSaveRef.current) void saveDraftNow();
+      }, 0);
+    };
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      flushRichTextEditors();
+      const hadUnsavedEdits = Boolean(pendingSaveRef.current) || localSavesInFlightRef.current > 0;
+      if (pendingSaveRef.current) void saveDraftNow();
+      // Ask the browser to confirm closing while edits are still being saved or uploaded to the cloud.
+      if (hadUnsavedEdits || hasPendingCloudSync()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
-        void saveDraftNow();
+        saveIfDirty();
       }
     };
 
@@ -257,8 +347,11 @@ export function Editor() {
 
     const nextReport = source ?? pendingSaveRef.current ?? reportDataRef.current;
     if (!nextReport) return;
+    // Do not write while the latest version is still being fetched.
+    if (isPreparingRef.current) return;
 
     pendingSaveRef.current = null;
+    localSavesInFlightRef.current += 1;
 
     const saveTask = saveQueueRef.current
       .catch(() => undefined)
@@ -271,6 +364,9 @@ export function Editor() {
       .catch((error) => {
         console.error("Failed to save draft", error);
         setSaveError("Draft not saved - browser storage is full. Remove a few images or export this report.");
+      })
+      .finally(() => {
+        localSavesInFlightRef.current -= 1;
       });
 
     saveQueueRef.current = saveTask;
@@ -361,6 +457,7 @@ export function Editor() {
     };
     setBranding(nextBranding);
     saveReportBranding(nextBranding);
+    void pushCloudBranding(nextBranding).catch((error) => console.error("Unable to save cover defaults to the cloud", error));
   };
 
   const handleRoomNameChange = (roomIndex: number, newName: string) => {
@@ -836,8 +933,59 @@ ${reportContext}`;
   const conditionLabels = normalizeConditionLabels(reportData?.conditionLabels);
   const sectionHeadingFontSize = reportData?.sectionHeadingFontSize ?? 16;
 
+  const cloudActive = cloud.available && cloud.enabled && cloud.authenticated;
+  const formatTime = (date: Date) => date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const cloudProblem = !cloudActive
+    ? null
+    : cloudState === "error"
+      ? "Saved on this computer only. Cloud upload failed, retrying…"
+      : cloudState === "auth"
+        ? "Saved on this computer only. Sign in again to save to the cloud."
+        : cloudState === "reload"
+          ? "Saved on this computer only. Reload this page to keep saving to the cloud."
+          : cloudState === "offline"
+            ? "Saved on this computer only. No connection to the cloud."
+            : null;
+  const saveStatusText = saveError
+    || cloudProblem
+    || (!cloudActive
+      ? (lastSavedAt ? `Saved ${formatTime(lastSavedAt)}` : "Autosave on")
+      : cloudState === "syncing"
+        ? "Uploading to cloud… keep this tab open"
+        : cloudSavedAt
+          ? `Saved to cloud ${formatTime(cloudSavedAt)}`
+          : lastSavedAt
+            ? `Saved ${formatTime(lastSavedAt)}`
+            : "Autosave on");
+  const saveStatusIsAlert = Boolean(saveError || cloudProblem);
+
   return (
-    <div className="flex-1 flex overflow-hidden bg-slate-50">
+    <div className="relative flex-1 flex overflow-hidden bg-slate-50">
+      {isPreparing && (
+        <div className="absolute inset-0 z-50 grid place-items-center bg-slate-50/95" role="status">
+          <p className="text-sm font-medium text-slate-600">Opening the latest version…</p>
+        </div>
+      )}
+      {cloudNotice && !isPreparing && (
+        <div className="fixed left-1/2 top-20 z-50 flex w-[min(92vw,44rem)] -translate-x-1/2 items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-lg" role="alert">
+          <span className="flex-1 leading-6">{cloudNotice}</span>
+          <button type="button" onClick={() => setCloudNotice(null)} className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600">Dismiss</button>
+        </div>
+      )}
+      {conflict && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-slate-950/60 px-4" role="alertdialog" aria-modal="true" aria-labelledby="conflict-title">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
+            <h2 id="conflict-title" className="text-lg font-semibold text-slate-950">This report was changed on another computer</h2>
+            <p className="mt-3 text-sm leading-6 text-slate-600">
+              {conflict.by ? `${conflict.by} saved` : "Someone saved"} a newer version{conflict.at ? ` at ${new Date(conflict.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : ""}, after this copy was opened here.
+              To protect that work, the changes made on this computer were not saved over it. They are kept on the Dashboard under Report details → Previous versions.
+            </p>
+            <div className="mt-6 flex justify-end">
+              <Button type="button" onClick={() => void loadLatestVersion()} className="bg-orange-700 text-white hover:bg-orange-800">Load latest version</Button>
+            </div>
+          </div>
+        </div>
+      )}
       <input 
         type="file" 
         multiple 
@@ -1658,16 +1806,14 @@ ${reportContext}`;
       {reportData && (
         <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-2">
           <div
-            role={saveError ? "alert" : "status"}
+            role={saveStatusIsAlert ? "alert" : "status"}
             className={`max-w-sm rounded-full border px-3 py-1 text-xs font-medium shadow-sm backdrop-blur ${
-              saveError
+              saveStatusIsAlert
                 ? "border-red-200 bg-red-50/95 text-red-700"
                 : "border-slate-200 bg-white/95 text-slate-600"
             }`}
           >
-            {saveError || (lastSavedAt
-              ? `Saved ${lastSavedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-              : "Autosave on")}
+            {saveStatusText}
           </div>
           <Button
             type="button"
