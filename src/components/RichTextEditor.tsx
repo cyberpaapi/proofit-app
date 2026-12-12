@@ -70,6 +70,11 @@ export function RichTextEditor({
 
   useEffect(() => {
     const handleForceSave = () => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      // Only report a change when the text really differs from what the report already holds.
+      // Flushing an untouched field must not mark the report as edited (an idle tab must never save).
+      if (normalizeRichTextValue(editor.innerHTML).html === normalizedValue.html) return;
       syncValue(true);
     };
 

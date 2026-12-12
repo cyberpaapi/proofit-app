@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { loadCurrentReport } from "@/lib/report-storage";
 import { useCloud } from "@/components/CloudGate";
+import { getCloudSyncState, hasPendingCloudSync, type CloudSyncState } from "@/lib/cloud-workspace";
 import { Cloud, CloudOff, DoorOpen, FileText, List, LogOut, Ruler, Save, Zap } from "lucide-react";
 
 export function Layout() {
@@ -11,7 +12,7 @@ export function Layout() {
   const navigate = useNavigate();
   const isDashboard = location.pathname === "/";
   const [reportData, setReportData] = useState<any>(null);
-  const [syncState, setSyncState] = useState<"syncing" | "synced" | "offline" | "error">("synced");
+  const [syncState, setSyncState] = useState<CloudSyncState>(() => getCloudSyncState());
   const cloud = useCloud();
   const effectiveSyncState = cloud.available ? syncState : "offline";
 
@@ -20,8 +21,18 @@ export function Layout() {
       const nextState = (event as CustomEvent)?.detail?.state;
       if (nextState) setSyncState(nextState);
     };
+    // Ask before closing the tab while a report is still uploading to the cloud.
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasPendingCloudSync()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
     window.addEventListener("proofit-cloud-sync-state", handleSyncState);
-    return () => window.removeEventListener("proofit-cloud-sync-state", handleSyncState);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("proofit-cloud-sync-state", handleSyncState);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
   }, []);
 
   useEffect(() => {
@@ -119,9 +130,36 @@ export function Layout() {
           </nav>
         </div>
         <div className="flex items-center gap-2 sm:gap-3">
-          <div className="hidden xl:flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600" aria-live="polite">
-            {effectiveSyncState === "offline" || effectiveSyncState === "error" ? <CloudOff className="size-3.5 text-amber-600" /> : <Cloud className="size-3.5 text-emerald-600" />}
-            {effectiveSyncState === "syncing" ? "Syncing…" : effectiveSyncState === "error" ? "Sync retry pending" : effectiveSyncState === "offline" ? "Local mode" : "Cloud saved"}
+          <div
+            className={cn(
+              "hidden sm:flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium",
+              effectiveSyncState === "synced" || effectiveSyncState === "syncing" || !cloud.available
+                ? "bg-slate-100 text-slate-600"
+                : "bg-red-50 text-red-700 ring-1 ring-red-200"
+            )}
+            aria-live="polite"
+          >
+            {effectiveSyncState === "synced" || effectiveSyncState === "syncing" ? <Cloud className="size-3.5 text-emerald-600" /> : <CloudOff className={cn("size-3.5", cloud.available ? "text-red-600" : "text-amber-600")} />}
+            {!cloud.available
+              ? "Local mode"
+              : effectiveSyncState === "syncing"
+                ? "Uploading to cloud…"
+                : effectiveSyncState === "error"
+                  ? "Not in cloud yet, retrying"
+                  : effectiveSyncState === "offline"
+                    ? "Not in cloud, no connection"
+                    : effectiveSyncState === "auth"
+                      ? "Not in cloud, signed out"
+                      : effectiveSyncState === "reload"
+                        ? "Reload to keep saving"
+                        : effectiveSyncState === "conflict"
+                          ? "Newer version exists"
+                          : "Cloud saved"}
+            {cloud.available && (effectiveSyncState === "auth" || effectiveSyncState === "reload") && (
+              <button type="button" onClick={() => window.location.reload()} className="ml-1 rounded-full bg-red-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600">
+                {effectiveSyncState === "auth" ? "Sign in" : "Reload"}
+              </button>
+            )}
           </div>
           <Button
             variant="ghost"
