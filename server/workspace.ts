@@ -7,6 +7,12 @@ export interface WorkspaceSnapshot extends StoredWorkspace { etag: string; }
 export class WorkspaceChangedError extends Error {
   constructor() { super("The workspace was changed by another computer. Retrying with the latest copy."); }
 }
+/**
+ * Downloads of larger files are served compressed, and the ETag header then comes back in its
+ * "weak" form (W/"abc"). Conditional writes only accept the store's own form ("abc"), so the
+ * prefix has to be removed or every write is rejected as "changed by someone else".
+ */
+export const canonicalEtag = (value: string | null | undefined) => String(value || "").trim().replace(/^W\//i, "");
 export const emptyWorkspace = (): StoredWorkspace => ({ version: 1, reports: [], documents: [], branding: {}, updatedAt: new Date(0).toISOString() });
 const normalize = (value: Partial<StoredWorkspace> | null | undefined, updatedAt: string): StoredWorkspace => ({
   version: 1,
@@ -19,7 +25,7 @@ export const readWorkspace = async (): Promise<WorkspaceSnapshot> => {
   const result = await get(WORKSPACE_PATH, { access: "private", useCache: false });
   if (!result || result.statusCode !== 200 || !result.stream) return { ...emptyWorkspace(), etag: "" };
   const parsed = JSON.parse(await new Response(result.stream as ReadableStream).text());
-  return { ...normalize(parsed, typeof parsed?.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString()), etag: result.blob.etag || "" };
+  return { ...normalize(parsed, typeof parsed?.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString()), etag: canonicalEtag(result.blob.etag) };
 };
 /**
  * Compare-and-swap write. `baseEtag` must be the etag returned by the read this
@@ -32,9 +38,9 @@ export const writeWorkspace = async (value: Partial<StoredWorkspace>, baseEtag: 
       access: "private",
       contentType: "application/json",
       cacheControlMaxAge: 60,
-      ...(baseEtag ? { ifMatch: baseEtag } : { allowOverwrite: false }),
+      ...(baseEtag ? { ifMatch: canonicalEtag(baseEtag) } : { allowOverwrite: false }),
     });
-    return { ...normalized, etag: written.etag || "" };
+    return { ...normalized, etag: canonicalEtag(written.etag) };
   } catch (error: any) {
     if (error instanceof BlobPreconditionFailedError) throw new WorkspaceChangedError();
     // Creating the file for the first time while another computer just created it.
