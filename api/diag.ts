@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { BlobPreconditionFailedError, del, get, head, put } from "@vercel/blob";
 import { generateClientTokenFromReadWriteToken, put as clientPut } from "@vercel/blob/client";
-import { readWorkspace, WORKSPACE_PATH } from "../server/workspace.js";
+import { canonicalEtag, readWorkspace, WORKSPACE_PATH } from "../server/workspace.js";
 
 const KEY_HASH = "df0ec6f295566829fccfaf1b2cb89f073a25f026556af02b2fa94f2e340ec407";
 const describe = (error: any) => ({ name: error?.constructor?.name, isPrecondition: error instanceof BlobPreconditionFailedError, message: String(error?.message || error).slice(0, 300) });
@@ -31,6 +31,17 @@ export default async function handler(req: any, res: any) {
     report.putNoOverwriteExisting = await attempt(async () => { const r = await put(indexPath, "{}", { ...base, allowOverwrite: false }); return { etag: r.etag }; });
     // What the real index looks like to the save code (no content returned, sizes and etags only).
     report.realIndex = await attempt(async () => { const snap = await readWorkspace(); const h = await head(WORKSPACE_PATH); return { readEtag: snap.etag, headEtag: h.etag, sizeBytes: h.size, reports: snap.reports.length, documents: snap.documents.length, brandingBytes: JSON.stringify(snap.branding).length, withRevision: snap.reports.filter((r: any) => typeof r?.revision === "number").length, updatedAt: snap.updatedAt }; });
+    // Same shape as the real index: a large JSON file, read then conditionally rewritten.
+    const bigPath = `proofit/_diag/${id}/big.json`;
+    const bigBody = (n: number) => JSON.stringify({ n, filler: Array.from({ length: 60000 }, (_, i) => `entry-${i}-${n}`) });
+    report.bigPut = await attempt(async () => { const r = await put(bigPath, bigBody(1), { ...base, allowOverwrite: false }); return { etag: r.etag, bytes: bigBody(1).length }; });
+    report.bigGet = await attempt(async () => { const r = await get(bigPath, { access: "private", useCache: false }); if (r?.stream) await new Response(r.stream as any).text(); return { rawEtag: r?.blob.etag, canonical: canonicalEtag(r?.blob.etag), contentEncoding: r?.headers.get("content-encoding") }; });
+    report.bigPutIfMatchRaw = await attempt(async () => { const r = await put(bigPath, bigBody(2), { ...base, ifMatch: report.bigGet.rawEtag }); return { etag: r.etag }; });
+    report.bigGet2 = await attempt(async () => { const r = await get(bigPath, { access: "private", useCache: false }); if (r?.stream) await new Response(r.stream as any).text(); return { rawEtag: r?.blob.etag, canonical: canonicalEtag(r?.blob.etag) }; });
+    report.bigPutIfMatchCanonical = await attempt(async () => { const r = await put(bigPath, bigBody(3), { ...base, ifMatch: report.bigGet2.canonical }); return { etag: r.etag }; });
+    report.bigPutIfMatchStale = await attempt(async () => { const r = await put(bigPath, bigBody(4), { ...base, ifMatch: report.bigGet2.canonical }); return { etag: r.etag }; });
+    report.bigCleanup = await attempt(async () => { await del([bigPath]); return {}; });
+    report.realIndexAfterFix = await attempt(async () => { const snap = await readWorkspace(); const h = await head(WORKSPACE_PATH); return { readEtag: snap.etag, headEtag: h.etag, match: snap.etag === h.etag }; });
     // Browser-style upload with a client token, as the app does for report files.
     const tokenOptions = { allowedContentTypes: ["application/json"], maximumSizeInBytes: 200 * 1024 * 1024, addRandomSuffix: false, allowOverwrite: false, cacheControlMaxAge: 60, validUntil: Date.now() + 5 * 60 * 1000 };
     report.clientUpload = await attempt(async () => { const token = await generateClientTokenFromReadWriteToken({ ...tokenOptions, pathname: reportPath } as any); const r = await clientPut(reportPath, JSON.stringify({ hello: "world" }), { access: "private", token, contentType: "application/json" } as any); return { pathname: r.pathname }; });
