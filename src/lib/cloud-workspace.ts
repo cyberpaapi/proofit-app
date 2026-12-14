@@ -182,12 +182,13 @@ const safePathSegment = (value: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 100) || "file";
 
-export const uploadPrivateBlob = async (pathname: string, blob: Blob) =>
+export const uploadPrivateBlob = async (pathname: string, blob: Blob, onProgress?: (percentage: number) => void) =>
   upload(pathname, blob, {
     access: "private",
     handleUploadUrl: "/api/blob/upload",
     contentType: blob.type || "application/octet-stream",
     multipart: blob.size >= 5 * 1024 * 1024,
+    ...(onProgress ? { onUploadProgress: (event: { percentage: number }) => onProgress(event.percentage) } : {}),
   });
 
 export const uploadWorkspaceDocument = async (file: File): Promise<WorkspaceDocument> => {
@@ -216,11 +217,12 @@ const uniqueSuffix = () =>
  * place, so an out-of-date computer cannot destroy newer work: the worst it can
  * do is add a copy that the index then refuses to make current.
  */
-export const uploadCloudReport = async (report: any) => {
+export const uploadCloudReport = async (report: any, onProgress?: (percentage: number, sizeBytes: number) => void) => {
   const reportId = safePathSegment(String(report?.reportId || "draft"));
   const pathname = `proofit/reports/${reportId}/${Date.now()}-${uniqueSuffix()}.json`;
   const payload = new Blob([JSON.stringify(report)], { type: "application/json" });
-  const uploaded = await uploadPrivateBlob(pathname, payload);
+  onProgress?.(0, payload.size);
+  const uploaded = await uploadPrivateBlob(pathname, payload, onProgress ? (percentage) => onProgress(percentage, payload.size) : undefined);
   return { pathname: uploaded.pathname, size: payload.size };
 };
 
@@ -427,6 +429,57 @@ let inFlightReportId: string | null = null;
 let consecutiveSyncFailures = 0;
 let lastSyncState: CloudSyncState = "synced";
 
+/** What the most recent failed cloud save looked like, so the screen can say why instead of only "retrying". */
+export interface SyncFailure {
+  at: string;
+  reportId: string;
+  /** "upload" = sending the report file; "index" = recording it in the shared list. */
+  stage: "upload" | "index";
+  message: string;
+  sizeBytes: number;
+  uploadedPercent: number;
+  elapsedMs: number;
+  attempt: number;
+}
+
+let lastSyncFailure: SyncFailure | null = null;
+let currentSync = { stage: "upload" as "upload" | "index", sizeBytes: 0, uploadedPercent: 0, startedAt: 0 };
+let lastFailureReportAt = 0;
+
+export const getLastSyncFailure = () => lastSyncFailure;
+
+const describeError = (error: unknown) => {
+  const anyError = error as any;
+  const name = anyError?.constructor?.name && anyError.constructor.name !== "Error" ? `${anyError.constructor.name}: ` : "";
+  return `${name}${String(anyError?.message || error || "Unknown error")}`.slice(0, 400);
+};
+
+/** Sends the failure to the server so it can be looked up later. Best effort; never blocks or throws. */
+const reportSyncFailure = (failure: SyncFailure) => {
+  if (Date.now() - lastFailureReportAt < 20_000) return;
+  lastFailureReportAt = Date.now();
+  try {
+    const connection = (navigator as any)?.connection;
+    void fetch("/api/client-log", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...failure,
+        device: getDeviceName(),
+        session: SESSION_ID,
+        clientVersion: CLIENT_VERSION,
+        online: typeof navigator !== "undefined" ? navigator.onLine : null,
+        network: connection ? { type: connection.effectiveType, downlinkMbps: connection.downlink, rttMs: connection.rtt } : null,
+        userAgent: typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 200) : null,
+        page: typeof location !== "undefined" ? location.pathname : null,
+      }),
+    }).catch(() => undefined);
+  } catch {
+    /* ignore */
+  }
+};
+
 const emitSyncState = (state: CloudSyncState, detail?: Record<string, unknown>) => {
   lastSyncState = state;
   if (typeof window === "undefined") return;
@@ -470,7 +523,18 @@ const syncReport = async (item: PendingReport) => {
   const reportId: string = item.historyEntry.id;
   const baseRevision = getSessionRevision(reportId);
   const device = getDeviceName();
-  const uploaded = await uploadCloudReport(item.report);
+  currentSync = { stage: "upload", sizeBytes: 0, uploadedPercent: 0, startedAt: Date.now() };
+  let lastProgressEmit = 0;
+  const uploaded = await uploadCloudReport(item.report, (percentage, sizeBytes) => {
+    currentSync.sizeBytes = sizeBytes;
+    currentSync.uploadedPercent = Math.round(percentage);
+    // Large reports take a while: show how far the upload is, at most twice a second.
+    if (Date.now() - lastProgressEmit > 500 || percentage >= 100) {
+      lastProgressEmit = Date.now();
+      emitSyncState("syncing", { reportId, progress: Math.round(percentage), sizeBytes });
+    }
+  });
+  currentSync.stage = "index";
 
   try {
     let savedEntry: any = null;
@@ -574,6 +638,17 @@ const runPendingReportSync = async () => {
           continue;
         }
         console.error("Cloud report sync failed", error);
+        lastSyncFailure = {
+          at: new Date().toISOString(),
+          reportId,
+          stage: currentSync.stage,
+          message: describeError(error),
+          sizeBytes: currentSync.sizeBytes,
+          uploadedPercent: currentSync.uploadedPercent,
+          elapsedMs: currentSync.startedAt ? Date.now() - currentSync.startedAt : 0,
+          attempt: consecutiveSyncFailures + 1,
+        };
+        reportSyncFailure(lastSyncFailure);
         // Keep the edit queued unless an even newer save of the same report arrived meanwhile.
         if (!pendingReports.has(reportId)) pendingReports.set(reportId, item);
         if (error instanceof ApiError && error.code === "reload") {
@@ -585,7 +660,7 @@ const runPendingReportSync = async () => {
           retryDelay = 15_000;
         } else {
           statusCache = null;
-          emitSyncState("error");
+          emitSyncState("error", { failure: lastSyncFailure });
           // Back off (5s, 10s, 20s … up to 60s) so a persistent failure does not re-upload in a tight loop.
           retryDelay = Math.min(60_000, 5_000 * 2 ** consecutiveSyncFailures);
           consecutiveSyncFailures += 1;
