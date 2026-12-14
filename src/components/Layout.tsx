@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { loadCurrentReport } from "@/lib/report-storage";
 import { useCloud } from "@/components/CloudGate";
-import { getCloudSyncState, hasPendingCloudSync, type CloudSyncState } from "@/lib/cloud-workspace";
+import { getCloudSyncState, getLastSyncFailure, hasPendingCloudSync, type CloudSyncState, type SyncFailure } from "@/lib/cloud-workspace";
 import { Cloud, CloudOff, DoorOpen, FileText, List, LogOut, Ruler, Save, Zap } from "lucide-react";
 
 export function Layout() {
@@ -13,13 +13,18 @@ export function Layout() {
   const isDashboard = location.pathname === "/";
   const [reportData, setReportData] = useState<any>(null);
   const [syncState, setSyncState] = useState<CloudSyncState>(() => getCloudSyncState());
+  const [syncFailure, setSyncFailure] = useState<SyncFailure | null>(() => getLastSyncFailure());
+  const [syncProgress, setSyncProgress] = useState<number | null>(null);
   const cloud = useCloud();
   const effectiveSyncState = cloud.available ? syncState : "offline";
 
   useEffect(() => {
     const handleSyncState = (event: Event) => {
-      const nextState = (event as CustomEvent)?.detail?.state;
-      if (nextState) setSyncState(nextState);
+      const detail = (event as CustomEvent)?.detail || {};
+      if (detail.state) setSyncState(detail.state);
+      if (detail.state === "error") setSyncFailure(detail.failure || getLastSyncFailure());
+      if (detail.state === "syncing") setSyncProgress(typeof detail.progress === "number" ? detail.progress : null);
+      if (detail.state === "synced") { setSyncFailure(null); setSyncProgress(null); }
     };
     // Ask before closing the tab while a report is still uploading to the cloud.
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -143,9 +148,9 @@ export function Layout() {
             {!cloud.available
               ? "Local mode"
               : effectiveSyncState === "syncing"
-                ? "Uploading to cloud…"
+                ? `Uploading to cloud…${syncProgress !== null && syncProgress > 0 && syncProgress < 100 ? ` ${syncProgress}%` : ""}`
                 : effectiveSyncState === "error"
-                  ? "Not in cloud yet, retrying"
+                  ? <span title={syncFailure ? `${syncFailure.stage === "upload" ? "Upload" : "Saving to the shared list"} failed: ${syncFailure.message}` : undefined}>Not in cloud yet, retrying{syncFailure ? <span className="ml-1 hidden max-w-[22rem] truncate align-bottom font-normal lg:inline-block">({syncFailure.stage === "upload" ? `upload stopped at ${syncFailure.uploadedPercent}%` : "shared list"}: {syncFailure.message})</span> : null}</span>
                   : effectiveSyncState === "offline"
                     ? "Not in cloud, no connection"
                     : effectiveSyncState === "auth"

@@ -22,6 +22,7 @@ import {
 } from "@/lib/report-storage";
 import {
   getCloudSyncState,
+  getLastSyncFailure,
   getReportConflict,
   hasPendingCloudSync,
   pushCloudBranding,
@@ -938,7 +939,7 @@ ${reportContext}`;
   const cloudProblem = !cloudActive
     ? null
     : cloudState === "error"
-      ? "Saved on this computer only. Cloud upload failed, retrying…"
+      ? `Saved on this computer only. Cloud upload failed, retrying…${getLastSyncFailure() ? ` (${getLastSyncFailure()!.message.slice(0, 120)})` : ""}`
       : cloudState === "auth"
         ? "Saved on this computer only. Sign in again to save to the cloud."
         : cloudState === "reload"
