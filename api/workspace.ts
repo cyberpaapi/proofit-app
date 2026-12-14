@@ -1,13 +1,14 @@
 import { requireAuth } from "../server/auth.js";
-import { assertMethod, assertSameOrigin, json, readJsonBody } from "../server/http.js";
+import { assertClientVersion, assertMethod, assertSameOrigin, json, readJsonBody } from "../server/http.js";
 import { readWorkspace, writeWorkspace, WorkspaceChangedError, type StoredWorkspace } from "../server/workspace.js";
 
 /** Browser tabs still running the pre-versioning code must not write: they would wipe revision history. */
-const MIN_CLIENT_VERSION = 2;
+const MIN_CLIENT_VERSION = 3;
 
 export default async function handler(req: any, res: any) {
   if (!assertMethod(req, res, ["GET", "PUT"])) return;
   if (!requireAuth(req, res)) return;
+  if (!assertClientVersion(req, res)) return;
 
   try {
     if (req.method === "GET") {
