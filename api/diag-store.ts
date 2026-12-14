@@ -1,6 +1,6 @@
 // TEMPORARY read-only inventory of the report store (metadata only, no report content). Preview branch only; never merge.
 import { createHash } from "node:crypto";
-import { list } from "@vercel/blob";
+import { get, list } from "@vercel/blob";
 import { readWorkspace } from "../server/workspace.js";
 
 const KEY_HASH = "df0ec6f295566829fccfaf1b2cb89f073a25f026556af02b2fa94f2e340ec407";
@@ -32,7 +32,7 @@ export default async function handler(req: any, res: any) {
     const legacy = blobs.filter((b) => /^proofit\/reports\/[^/]+\.json$/.test(b.pathname));
     const versioned = blobs.filter((b) => /^proofit\/reports\/[^/]+\/[^/]+\.json$/.test(b.pathname));
     const docs = blobs.filter((b) => b.pathname.startsWith("proofit/documents/"));
-    const others = blobs.filter((b) => !legacy.includes(b) && !versioned.includes(b) && !docs.includes(b));
+    const others = blobs.filter((b) => !legacy.includes(b) && !versioned.includes(b) && !docs.includes(b) && !b.pathname.startsWith("proofit/_diag/errors/"));
     const since = new Date("2026-12-09T00:00:00Z");
     const recent = (arr: typeof blobs) => arr.filter((b) => b.uploadedAt >= since).sort((a, b) => +b.uploadedAt - +a.uploadedAt);
     const short = (p: string) => p.replace("proofit/reports/", "");
@@ -49,6 +49,12 @@ export default async function handler(req: any, res: any) {
       withRevision: ws.reports.filter((r: any) => typeof r?.revision === "number").map((r: any) => ({ id: r.id, revision: r.revision, updatedAt: r.updatedAt, updatedBy: r.updatedBy, path: short(String(r.cloudPath)), versions: (r.versions || []).map((v: any) => ({ rev: v.revision, at: v.savedAt, by: v.by, mb: v.size ? mb(v.size) : null, notMerged: !!v.conflict, exists: blobs.some((b) => b.pathname === v.path) })) })),
       recentlyUpdatedEntries: [...ws.reports].filter((r: any) => typeof r?.updatedAt === "string").sort((a: any, b: any) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 15).map((r: any) => ({ id: r.id, updatedAt: r.updatedAt, uploadDate: r.uploadDate, status: r.status, layout: typeof r?.revision === "number" ? "new" : "old", path: short(String(r.cloudPath)) })),
     };
+    // Failed-save records written by browsers (newest first).
+    const errorBlobs = blobs.filter((b) => b.pathname.startsWith("proofit/_diag/errors/")).sort((a, b) => +b.uploadedAt - +a.uploadedAt);
+    out.failureRecords = { count: errorBlobs.length, latest: [] as any[] };
+    for (const b of errorBlobs.slice(0, 40)) {
+      try { const r = await get(b.pathname, { access: "private", useCache: false }); if (r?.stream) out.failureRecords.latest.push(JSON.parse(await new Response(r.stream as any).text())); } catch { /* skip */ }
+    }
   } catch (error: any) {
     out.error = String(error?.message || error).slice(0, 400);
   }
