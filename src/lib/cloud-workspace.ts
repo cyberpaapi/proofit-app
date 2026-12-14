@@ -6,7 +6,7 @@ export const CLIENT_VERSION = 2;
 /** Saved copies kept per report (the current one plus older ones that can be restored). */
 export const MAX_REPORT_VERSIONS = 5;
 /** Rejected "this computer was out of date" copies kept per report. */
-export const MAX_CONFLICT_VERSIONS = 3;
+export const MAX_CONFLICT_VERSIONS = 5;
 /** One editing session keeps at most one saved copy per this many milliseconds. */
 export const VERSION_SLOT_MS = 15 * 60 * 1000;
 

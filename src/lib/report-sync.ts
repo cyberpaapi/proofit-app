@@ -28,6 +28,14 @@ export interface PreparedReport {
   recoveryCopySaved: boolean;
 }
 
+const sameReportContent = (first: any, second: any) => {
+  try {
+    return JSON.stringify(first) === JSON.stringify(second);
+  } catch {
+    return false;
+  }
+};
+
 const isCloudOn = async () => {
   const status = await getCloudStatus();
   return status.available && status.enabled && status.authenticated;
@@ -81,14 +89,29 @@ export const prepareReportForEditing = async (reportId: string): Promise<Prepare
       }
     }
 
+    let data: any;
     try {
-      const data = await loadCloudReport(entry.cloudPath);
-      const report = await saveCurrentReport({ ...data, reportId }, { fromCloudRevision: cloudRevision });
-      return { report, workspace, source: 'cloud', recoveryCopySaved };
+      data = await loadCloudReport(entry.cloudPath);
     } catch (error) {
       // The file may have been replaced by a newer save between reading the index and downloading.
       lastError = error;
+      continue;
     }
+
+    if (!meta) {
+      // A copy stored on this computer by the app before revisions existed: there is no record of
+      // whether it holds edits that never reached the cloud (for example typed in a tab that was
+      // still running the old code). If it differs from the cloud copy, keep it as a recovery copy
+      // rather than dropping it. If filing the copy fails, this throws and the local copy is left untouched.
+      const local = await loadReportRecord(reportId);
+      if (local && !sameReportContent(local, data)) {
+        await saveReportRecoveryCopy(reportId, local, cloudRevision);
+        recoveryCopySaved = true;
+      }
+    }
+
+    const report = await saveCurrentReport({ ...data, reportId }, { fromCloudRevision: cloudRevision });
+    return { report, workspace, source: 'cloud', recoveryCopySaved };
   }
 
   throw lastError instanceof Error ? lastError : new Error('Unable to load the latest version of this report.');
