@@ -4,6 +4,7 @@ import {
   getEntryRevision,
   loadCloudReport,
   loadCloudWorkspace,
+  restoreLocalReportPhotos,
   saveReportRecoveryCopy,
   setSessionRevision,
   type CloudWorkspace,
@@ -13,6 +14,7 @@ import {
   loadReportRecord,
   resumeReportCloudSync,
   saveCurrentReport,
+  saveReportRecord,
   setCurrentReportById,
 } from './report-storage';
 import { getSyncMeta, listUnsyncedReportIds, removeSyncMeta } from './sync-meta';
@@ -34,6 +36,16 @@ const sameReportContent = (first: any, second: any) => {
   } catch {
     return false;
   }
+};
+
+/** Makes the copy on this computer the current report, restoring its photos first if it only holds references to them. */
+const useLocalCopy = async (reportId: string) => {
+  const local = await setCurrentReportById(reportId);
+  if (!local) return local;
+  const restored = await restoreLocalReportPhotos(local);
+  if (restored === local) return local;
+  await saveReportRecord(restored);
+  return setCurrentReportById(reportId);
 };
 
 const isCloudOn = async () => {
@@ -64,7 +76,7 @@ export const prepareReportForEditing = async (reportId: string): Promise<Prepare
 
     if (!entry || typeof entry.cloudPath !== 'string') {
       // Not in the cloud (yet): the copy on this computer is the only one.
-      const local = await setCurrentReportById(reportId);
+      const local = await useLocalCopy(reportId);
       if (local && (meta?.dirty || !entry)) resumeReportCloudSync(local);
       return { report: local, workspace, source: 'local', recoveryCopySaved: false };
     }
@@ -74,7 +86,7 @@ export const prepareReportForEditing = async (reportId: string): Promise<Prepare
 
     if (meta && meta.baseRevision === cloudRevision) {
       // This computer already holds the current revision (plus, possibly, edits not uploaded yet).
-      const local = await setCurrentReportById(reportId);
+      const local = await useLocalCopy(reportId);
       if (local) {
         setSessionRevision(reportId, cloudRevision);
         if (meta.dirty) resumeReportCloudSync(local);
@@ -91,7 +103,8 @@ export const prepareReportForEditing = async (reportId: string): Promise<Prepare
 
     let data: any;
     try {
-      data = await loadCloudReport(entry.cloudPath);
+      // Photos already on this computer are reused; only new ones are downloaded.
+      data = await loadCloudReport(entry.cloudPath, { reuseFrom: await loadReportRecord(reportId) });
     } catch (error) {
       // The file may have been replaced by a newer save between reading the index and downloading.
       lastError = error;
@@ -122,8 +135,8 @@ export const prepareReportForEditing = async (reportId: string): Promise<Prepare
  * on top of the latest one, so the copy it replaces stays in the version list.
  */
 export const restoreReportVersion = async (reportId: string, version: ReportVersion) => {
-  await prepareReportForEditing(reportId);
-  const data = await loadCloudReport(version.path);
+  const current = await prepareReportForEditing(reportId);
+  const data = await loadCloudReport(version.path, { reuseFrom: current.report });
   const report = await saveCurrentReport({ ...data, reportId });
   await flushCloudReportSync();
   return report;

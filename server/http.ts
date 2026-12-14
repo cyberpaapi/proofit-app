@@ -21,6 +21,19 @@ export const assertMethod = (req: any, res: any, allowed: string[]) => {
   return false;
 };
 
+/**
+ * Tabs announce which version of the page they run. A tab still running older
+ * code would misread reports whose photos are stored separately, so it is told
+ * to reload instead of being served.
+ */
+export const MIN_CLIENT_VERSION = 3;
+export const RELOAD_MESSAGE = "ProofIT was updated. Reload this page to keep saving to the cloud.";
+export const assertClientVersion = (req: any, res: any) => {
+  if (Number(req.headers?.["x-proofit-client"]) >= MIN_CLIENT_VERSION) return true;
+  json(res, 409, { code: "reload", error: RELOAD_MESSAGE });
+  return false;
+};
+
 export const assertSameOrigin = (req: any) => {
   const origin = req.headers?.origin;
   const host = req.headers?.host;

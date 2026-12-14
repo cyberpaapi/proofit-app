@@ -1,8 +1,9 @@
-import { upload } from "@vercel/blob/client";
+import { put as putWithToken, upload } from "@vercel/blob/client";
+import { collectLocalPhotos, hasAssetRefs, restoreReportPhotos, slimReportForCloud, type AssetBackend } from "./cloud-assets";
 import { SESSION_ID, getDeviceName, getSyncMeta, setSyncMeta } from "./sync-meta";
 
 /** Bumped when the cloud data layout changes; the server refuses writes from older tabs. */
-export const CLIENT_VERSION = 2;
+export const CLIENT_VERSION = 3;
 /** Saved copies kept per report (the current one plus older ones that can be restored). */
 export const MAX_REPORT_VERSIONS = 5;
 /** Rejected "this computer was out of date" copies kept per report. */
@@ -80,6 +81,7 @@ const apiJson = async <T,>(url: string, init?: RequestInit): Promise<T> => {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      "x-proofit-client": String(CLIENT_VERSION),
       ...(init?.headers || {}),
     },
   });
@@ -188,6 +190,8 @@ export const uploadPrivateBlob = async (pathname: string, blob: Blob, onProgress
     handleUploadUrl: "/api/blob/upload",
     contentType: blob.type || "application/octet-stream",
     multipart: blob.size >= 5 * 1024 * 1024,
+    // Lets the server refuse report uploads from tabs still running older code.
+    clientPayload: String(CLIENT_VERSION),
     ...(onProgress ? { onUploadProgress: (event: { percentage: number }) => onProgress(event.percentage) } : {}),
   });
 
@@ -217,13 +221,75 @@ const uniqueSuffix = () =>
  * place, so an out-of-date computer cannot destroy newer work: the worst it can
  * do is add a copy that the index then refuses to make current.
  */
+// --- photos stored once (see cloud-assets.ts) ------------------------------
+
+const KNOWN_ASSETS_KEY = "proofitKnownAssets";
+const MAX_KNOWN_ASSETS = 12000;
+let knownAssets: Set<string> | null = null;
+const loadKnownAssets = () => {
+  if (knownAssets) return knownAssets;
+  try {
+    knownAssets = new Set((localStorage.getItem(KNOWN_ASSETS_KEY) || "").split(",").filter(Boolean));
+  } catch {
+    knownAssets = new Set();
+  }
+  return knownAssets;
+};
+
+const assetBackend: AssetBackend = {
+  requestUploadTokens: async (assets) =>
+    (await apiJson<{ tokens: { id: string; pathname: string; token: string }[] }>("/api/blob/upload", {
+      method: "POST",
+      body: JSON.stringify({ type: "proofit.asset-tokens", assets }),
+    })).tokens,
+  uploadWithToken: async (pathname, body, token, contentType) => {
+    await putWithToken(pathname, body, { access: "private", token, contentType } as any);
+  },
+  getDownloadUrls: async (pathnames) =>
+    (await apiJson<{ urls: Record<string, string> }>("/api/blob/url", {
+      method: "POST",
+      body: JSON.stringify({ pathnames }),
+    })).urls,
+  fetchBytes: async (url) => {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("Unable to download a photo of this report.");
+    return new Uint8Array(await response.arrayBuffer());
+  },
+  isKnown: (id) => loadKnownAssets().has(id),
+  markKnown: (ids) => {
+    const known = loadKnownAssets();
+    ids.forEach((id) => known.add(id));
+    try {
+      const all = [...known];
+      localStorage.setItem(KNOWN_ASSETS_KEY, (all.length > MAX_KNOWN_ASSETS ? all.slice(all.length - MAX_KNOWN_ASSETS) : all).join(","));
+    } catch {
+      /* the list is only an optimisation */
+    }
+  },
+};
+
+/**
+ * Uploads a report as a brand-new file. Saved copies are never overwritten in
+ * place, so an out-of-date computer cannot destroy newer work: the worst it can
+ * do is add a copy that the index then refuses to make current.
+ *
+ * Photos are uploaded separately, once each; the report file itself only holds
+ * the text and references to its photos.
+ */
 export const uploadCloudReport = async (report: any, onProgress?: (percentage: number, sizeBytes: number) => void) => {
   const reportId = safePathSegment(String(report?.reportId || "draft"));
   const pathname = `proofit/reports/${reportId}/${Date.now()}-${uniqueSuffix()}.json`;
-  const payload = new Blob([JSON.stringify(report)], { type: "application/json" });
-  onProgress?.(0, payload.size);
-  const uploaded = await uploadPrivateBlob(pathname, payload, onProgress ? (percentage) => onProgress(percentage, payload.size) : undefined);
-  return { pathname: uploaded.pathname, size: payload.size };
+  onProgress?.(0, 0);
+  // Photo uploads count for the first 90% of the bar when there are any; the report file is the rest.
+  const slim = await slimReportForCloud(report, assetBackend, ({ doneBytes, totalBytes }) => {
+    if (totalBytes > 0) onProgress?.(Math.min(90, (doneBytes / totalBytes) * 90), totalBytes);
+  });
+  const payload = new Blob([JSON.stringify(slim.report)], { type: "application/json" });
+  const totalBytes = slim.uploadedBytes + payload.size;
+  const photoShare = slim.uploadedBytes > 0 ? 90 : 0;
+  onProgress?.(photoShare, totalBytes);
+  const uploaded = await uploadPrivateBlob(pathname, payload, onProgress ? (percentage) => onProgress(photoShare + (percentage * (100 - photoShare)) / 100, totalBytes) : undefined);
+  return { pathname: uploaded.pathname, size: payload.size, photos: slim.photoCount, uploadedPhotos: slim.uploadedPhotos };
 };
 
 export const getPrivateBlobUrl = async (pathname: string) => {
@@ -239,10 +305,23 @@ export const fetchPrivateBlob = async (pathname: string) => {
   return response.blob();
 };
 
-export const loadCloudReport = async (pathname: string) => {
+/**
+ * Downloads a report and puts its photos back in. Pass `reuseFrom` (a copy of
+ * the report already on this computer) so photos it already holds are not
+ * downloaded again.
+ */
+export const loadCloudReport = async (pathname: string, options?: { reuseFrom?: any }) => {
   const blob = await fetchPrivateBlob(pathname);
-  return JSON.parse(await blob.text());
+  const data = JSON.parse(await blob.text());
+  if (!hasAssetRefs(data)) return data;
+  const reuse = options?.reuseFrom ? await collectLocalPhotos(options.reuseFrom) : undefined;
+  return restoreReportPhotos(data, assetBackend, { reuse });
 };
+
+/** A report stored on this computer that still holds photo references (saved by a tab running older code) gets its photos back. */
+export const restoreLocalReportPhotos = async (report: any) =>
+  report && hasAssetRefs(report) ? restoreReportPhotos(report, assetBackend) : report;
+
 
 export const deleteCloudBlobs = async (pathnames: string[]) => {
   if (pathnames.length === 0) return;

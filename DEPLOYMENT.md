@@ -82,3 +82,12 @@ npm run dev:cloud
 - Opening a report always loads the newest revision. Edits on a computer that never reached the cloud are uploaded automatically if nobody else changed the report, or kept as a "Not merged" copy if someone did.
 - Dashboard → View → **Previous versions** lists the saved copies (up to 5, one per editing session per 15 minutes, plus up to 5 "Not merged" copies) with a Restore button. Limits are constants at the top of `src/lib/cloud-workspace.ts`.
 - After deploying a change to the cloud data layout, bump `CLIENT_VERSION` / `MIN_CLIENT_VERSION`; tabs still running old code are refused and show "Reload to keep saving".
+
+## Photos are stored once
+
+- In the browser a report still keeps its photos inline. The copy sent to the cloud does not: each photo is uploaded once to `proofit/assets/<fingerprint>.<ext>` and the report file holds a short reference to it (`proofit-asset:<fingerprint>.<ext>`). See `src/lib/cloud-assets.ts`.
+- A save therefore uploads the text plus any photos the cloud does not have yet, instead of the whole report. Saved versions of a report share their photos.
+- Opening a report downloads the small report file, reuses photos already on the computer and downloads the rest. If any photo cannot be fetched the report does not open (it never opens incomplete).
+- Reports saved before this change (photos inside the file) still open and are converted on their next save.
+- Photo files are never deleted automatically. If storage is moved to another account, copy `proofit/assets/` together with `proofit/reports/` and `proofit/workspace.json`.
+- Pages announce their version (`x-proofit-client`). Pages older than `MIN_CLIENT_VERSION` are refused and told to reload, because they would misread reports whose photos are stored separately.
