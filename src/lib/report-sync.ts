@@ -14,6 +14,7 @@ import {
   loadReportRecord,
   resumeReportCloudSync,
   saveCurrentReport,
+  openReportWithoutLocalCopy,
   saveReportRecord,
   setCurrentReportById,
 } from './report-storage';
@@ -123,7 +124,15 @@ export const prepareReportForEditing = async (reportId: string): Promise<Prepare
       }
     }
 
-    const report = await saveCurrentReport({ ...data, reportId }, { fromCloudRevision: cloudRevision });
+    let report: any;
+    try {
+      report = await saveCurrentReport({ ...data, reportId }, { fromCloudRevision: cloudRevision });
+    } catch (error) {
+      // The browser could not store it (storage full or unavailable). Still open the latest version,
+      // never an older copy: it is edited from memory and saved straight to the cloud.
+      console.error('Unable to store the latest version in this browser', error);
+      report = openReportWithoutLocalCopy({ ...data, reportId }, cloudRevision);
+    }
     return { report, workspace, source: 'cloud', recoveryCopySaved };
   }
 

@@ -30,6 +30,7 @@ import {
   type ReportConflictInfo,
 } from "@/lib/cloud-workspace";
 import { prepareReportForEditing } from "@/lib/report-sync";
+import { recoverFromSaveFailure } from "@/lib/local-space";
 import { useCloud } from "@/components/CloudGate";
 import { normalizeRichTextValue, richTextToPlainText } from "@/lib/rich-text";
 
@@ -177,6 +178,8 @@ export function Editor() {
   const [activeAiTarget, setActiveAiTarget] = useState<string | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Why this browser could not store the draft, while the work is going to the cloud instead.
+  const [localFailure, setLocalFailure] = useState<string | null>(null);
   const [branding, setBranding] = useState(() => loadReportBranding());
   const cloud = useCloud();
   const [isPreparing, setIsPreparing] = useState(true);
@@ -360,11 +363,26 @@ export function Editor() {
         await saveCurrentReport(nextReport);
         setLastSavedAt(new Date());
         setSaveError(null);
+        setLocalFailure(null);
         window.dispatchEvent(new CustomEvent("proofit-draft-saved"));
       })
-      .catch((error) => {
+      .catch(async (error) => {
         console.error("Failed to save draft", error);
-        setSaveError("Draft not saved - browser storage is full. Remove a few images or export this report.");
+        // Say what actually went wrong, and when the browser's storage is full, make room and try again.
+        const outcome = await recoverFromSaveFailure(error, nextReport, setSaveError);
+        if (outcome.saved) {
+          setLastSavedAt(new Date());
+          setSaveError(null);
+          setLocalFailure(null);
+          window.dispatchEvent(new CustomEvent("proofit-draft-saved"));
+        } else if (outcome.cloudOnly) {
+          // Not on this computer, but on its way to the cloud: the status line follows the upload.
+          setSaveError(null);
+          setLocalFailure(outcome.reason || "this browser could not store it");
+        } else {
+          setLocalFailure(null);
+          setSaveError(outcome.message);
+        }
       })
       .finally(() => {
         localSavesInFlightRef.current -= 1;
@@ -947,7 +965,15 @@ ${reportContext}`;
           : cloudState === "offline"
             ? "Saved on this computer only. No connection to the cloud."
             : null;
+  const localFailureText = !localFailure
+    ? null
+    : !cloudActive || cloudProblem
+      ? `Not saved yet: ${localFailure}, and the cloud cannot be reached${cloudState === "auth" ? " (sign in again)" : cloudState === "reload" ? " (reload this page)" : ""}. Keep this tab open.`
+      : cloudState === "syncing" || !cloudSavedAt
+        ? `Uploading to cloud… keep this tab open. Not stored on this computer: ${localFailure}.`
+        : `Saved to cloud ${formatTime(cloudSavedAt)}. Not stored on this computer: ${localFailure}.`;
   const saveStatusText = saveError
+    || localFailureText
     || cloudProblem
     || (!cloudActive
       ? (lastSavedAt ? `Saved ${formatTime(lastSavedAt)}` : "Autosave on")
@@ -958,7 +984,7 @@ ${reportContext}`;
           : lastSavedAt
             ? `Saved ${formatTime(lastSavedAt)}`
             : "Autosave on");
-  const saveStatusIsAlert = Boolean(saveError || cloudProblem);
+  const saveStatusIsAlert = Boolean(saveError || localFailure || cloudProblem);
 
   return (
     <div className="relative flex-1 flex overflow-hidden bg-slate-50">

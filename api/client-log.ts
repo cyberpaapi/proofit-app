@@ -36,6 +36,16 @@ export default async function handler(req: any, res: any) {
         ? { type: text(body.network.type, 20), downlinkMbps: num(body.network.downlinkMbps), rttMs: num(body.network.rttMs) }
         : undefined,
       userAgent: text(body.userAgent, 200),
+      // Problems saving to the browser's own storage
+      errorName: text(body.errorName, 80),
+      storage: body.storage && typeof body.storage === "object"
+        ? { usedMB: num(body.storage.usedMB), quotaMB: num(body.storage.quotaMB) }
+        : undefined,
+      localCopies: body.localCopies && typeof body.localCopies === "object"
+        ? { total: num(body.localCopies.total), inCloud: num(body.localCopies.inCloud), unverified: num(body.localCopies.unverified), unsynced: num(body.localCopies.unsynced), localOnly: num(body.localCopies.localOnly) }
+        : undefined,
+      freed: num(body.freed),
+      recovered: typeof body.recovered === "boolean" ? body.recovered : undefined,
       page: text(body.page, 80),
     };
     console.error("Client reported a failed cloud save", JSON.stringify(entry));

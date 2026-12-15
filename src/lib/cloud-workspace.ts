@@ -496,7 +496,7 @@ export const pushCloudBranding = async (branding: Record<string, any>) => {
 export type CloudSyncState = "syncing" | "synced" | "offline" | "error" | "auth" | "conflict" | "reload";
 export interface ReportConflictInfo { reportId: string; by?: string; at?: string; }
 
-interface PendingReport { report: any; historyEntry: any; stamp?: string; }
+interface PendingReport { report: any; historyEntry: any; stamp?: string; /** The browser could not store this save; its local copy is older. */ cloudOnly?: boolean; }
 
 const CLOUD_SYNC_DEBOUNCE_MS = 1800;
 const pendingReports = new Map<string, PendingReport>();
@@ -533,8 +533,11 @@ const describeError = (error: unknown) => {
   return `${name}${String(anyError?.message || error || "Unknown error")}`.slice(0, 400);
 };
 
-/** Sends the failure to the server so it can be looked up later. Best effort; never blocks or throws. */
-const reportSyncFailure = (failure: SyncFailure) => {
+/**
+ * Records a problem seen in this browser (failed cloud save, failed save to the
+ * browser's own storage) so the cause can be looked up later. Best effort; never blocks or throws.
+ */
+export const reportClientProblem = (problem: Record<string, unknown>) => {
   if (Date.now() - lastFailureReportAt < 20_000) return;
   lastFailureReportAt = Date.now();
   try {
@@ -544,7 +547,7 @@ const reportSyncFailure = (failure: SyncFailure) => {
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        ...failure,
+        ...problem,
         device: getDeviceName(),
         session: SESSION_ID,
         clientVersion: CLIENT_VERSION,
@@ -558,6 +561,12 @@ const reportSyncFailure = (failure: SyncFailure) => {
     /* ignore */
   }
 };
+
+const reportSyncFailure = (failure: SyncFailure) => reportClientProblem({ ...failure });
+
+/** Fingerprint and size of a file in the cloud, computed by the server without downloading it here. */
+export const getCloudFileDigest = async (pathname: string) =>
+  apiJson<{ sha256: string; size: number }>("/api/blob/url", { method: "POST", body: JSON.stringify({ digest: pathname }) });
 
 const emitSyncState = (state: CloudSyncState, detail?: Record<string, unknown>) => {
   lastSyncState = state;
@@ -635,7 +644,11 @@ const syncReport = async (item: PendingReport) => {
     const revision = getEntryRevision(savedEntry);
     sessionRevisions.set(reportId, revision);
     const meta = getSyncMeta(reportId);
-    if (!meta || meta.stamp === item.stamp) {
+    if (item.cloudOnly && (!meta || meta.stamp === item.stamp || !meta.dirty)) {
+      // This save never reached this browser's storage, so the copy here is older than the cloud:
+      // mark it one revision behind, and the next open takes the cloud version.
+      setSyncMeta(reportId, { baseRevision: Math.max(0, revision - 1), dirty: false, session: SESSION_ID, savedAt: savedEntry.updatedAt });
+    } else if (!meta || meta.stamp === item.stamp) {
       // Nothing newer was saved locally while this upload was running.
       setSyncMeta(reportId, { baseRevision: revision, dirty: false, session: SESSION_ID, savedAt: savedEntry.updatedAt });
     } else if (meta.session === SESSION_ID) {
@@ -762,14 +775,14 @@ const runPendingReportSync = async () => {
  * Queues a locally saved report for upload. `stamp` identifies the local save
  * so the upload can tell whether it is still the newest one when it finishes.
  */
-export const queueCloudReportSync = (report: any, historyEntry: any, stamp?: string) => {
+export const queueCloudReportSync = (report: any, historyEntry: any, stamp?: string, options?: { cloudOnly?: boolean }) => {
   if (typeof window === "undefined" || !historyEntry?.id) return;
   const knownConflict = conflictedReports.get(historyEntry.id);
   if (knownConflict) {
     emitSyncState("conflict", { ...knownConflict });
     return;
   }
-  pendingReports.set(historyEntry.id, { report, historyEntry, stamp });
+  pendingReports.set(historyEntry.id, { report, historyEntry, stamp, cloudOnly: options?.cloudOnly });
   if (cloudEverEnabled && !syncRunning) emitSyncState("syncing", { reportId: historyEntry.id });
   scheduleSync(CLOUD_SYNC_DEBOUNCE_MS);
 };
