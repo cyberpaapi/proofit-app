@@ -1,4 +1,5 @@
-import { issueSignedToken, presignUrl } from "@vercel/blob";
+import { createHash } from "node:crypto";
+import { get, issueSignedToken, presignUrl } from "@vercel/blob";
 import { requireAuth } from "../../server/auth.js";
 import { assertClientVersion, assertMethod, json, readJsonBody } from "../../server/http.js";
 
@@ -19,6 +20,9 @@ const presign = async (pathname: string) => {
   return presignedUrl;
 };
 
+// Fingerprinting a large report file reads all of it; allow more than the default time.
+export const config = { maxDuration: 60 };
+
 export default async function handler(req: any, res: any) {
   if (!assertMethod(req, res, ["GET", "POST"])) return;
   if (!requireAuth(req, res)) return;
@@ -27,7 +31,26 @@ export default async function handler(req: any, res: any) {
   try {
     // POST: download links for a batch of files (a report's photos) in one request.
     if (req.method === "POST") {
-      const body = await readJsonBody<{ pathnames?: unknown }>(req);
+      const body = await readJsonBody<{ pathnames?: unknown; digest?: unknown }>(req);
+
+      // Fingerprint of one stored file, so a browser can tell whether its own copy is identical
+      // to the cloud's without downloading it.
+      if (typeof body.digest === "string") {
+        if (!isAllowedPath(body.digest)) return json(res, 400, { error: "Invalid blob path." });
+        const result = await get(body.digest, { access: "private", useCache: false });
+        if (!result || result.statusCode !== 200 || !result.stream) return json(res, 404, { error: "File not found." });
+        const hash = createHash("sha256");
+        let size = 0;
+        const reader = (result.stream as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          hash.update(value);
+          size += value.byteLength;
+        }
+        return json(res, 200, { sha256: hash.digest("hex"), size });
+      }
+
       const pathnames = Array.isArray(body.pathnames) ? body.pathnames.slice(0, 100).map(String) : [];
       if (pathnames.some((pathname) => !isAllowedPath(pathname))) return json(res, 400, { error: "Invalid blob path." });
       const urls: Record<string, string> = {};

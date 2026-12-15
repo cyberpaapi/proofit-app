@@ -1,4 +1,4 @@
-import { getSessionRevision, isReportSyncQueued, queueCloudReportSync, setSessionRevision, type ReportVersion } from './cloud-workspace';
+import { getCloudFileDigest, getSessionRevision, isReportSyncQueued, queueCloudReportSync, setSessionRevision, type ReportVersion } from './cloud-workspace';
 import { SESSION_ID, createSaveStamp, getSyncMeta, removeSyncMeta, setSyncMeta } from './sync-meta';
 
 export interface ExtractedReportInfo {
@@ -210,12 +210,55 @@ const openReportDatabase = async () => {
         }
       };
 
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        // The browser can close this connection on its own (storage trouble, another tab upgrading).
+        // Forget it then, so the next save opens a fresh one instead of failing until the page is reloaded.
+        db.onclose = () => { reportDbPromise = null; };
+        db.onversionchange = () => { reportDbPromise = null; try { db.close(); } catch { /* already closed */ } };
+        resolve(db);
+      };
       request.onerror = () => reject(request.error ?? new Error('Unable to open report database.'));
+      request.onblocked = () => reject(new Error('The report database is busy in another tab.'));
     });
+    // A failed open must not be remembered, or every later save would fail the same way.
+    reportDbPromise.catch(() => { reportDbPromise = null; });
   }
 
   return reportDbPromise;
+};
+
+const resetReportDatabase = () => {
+  const stale = reportDbPromise;
+  reportDbPromise = null;
+  stale?.then((db) => { try { db.close(); } catch { /* already closed */ } }).catch(() => undefined);
+};
+
+/** Resolves only once the change is really on disk: a request can succeed and its transaction still fail to commit. */
+const withTransactionDone = (transaction: IDBTransaction) =>
+  new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error ?? new Error('The browser did not store the change.'));
+    transaction.onerror = () => reject(transaction.error ?? new Error('The browser did not store the change.'));
+  });
+
+/** Runs a write; if it fails for a reason other than full storage, reconnects to the database and tries once more. */
+const writeToReportStore = async (write: (store: IDBObjectStore) => void) => {
+  const run = async () => {
+    const db = await openReportDatabase();
+    if (!db) return;
+    const transaction = db.transaction(REPORT_STORE_NAME, 'readwrite');
+    const done = withTransactionDone(transaction);
+    write(transaction.objectStore(REPORT_STORE_NAME));
+    await done;
+  };
+  try {
+    await run();
+  } catch (error) {
+    if (isStorageFullError(error)) throw error;
+    resetReportDatabase();
+    await run();
+  }
 };
 
 const readAllReportsFromIndexedDb = async () => {
@@ -245,22 +288,34 @@ const readReportFromIndexedDb = async (reportId: string) => {
   return value ? normalizeReportRecord(value, { preferredId: reportId }) : null;
 };
 
+/** The stored value exactly as it was written, without tidying it up. */
+const readRawReportFromIndexedDb = async (reportId: string) => {
+  const db = await openReportDatabase();
+  if (!db) return null;
+  const transaction = db.transaction(REPORT_STORE_NAME, 'readonly');
+  return (await withRequestResult(transaction.objectStore(REPORT_STORE_NAME).get(reportId))) || null;
+};
+
+const listReportIdsInIndexedDb = async () => {
+  const db = await openReportDatabase();
+  if (!db) return [] as string[];
+  const transaction = db.transaction(REPORT_STORE_NAME, 'readonly');
+  const keys = await withRequestResult(transaction.objectStore(REPORT_STORE_NAME).getAllKeys());
+  return (keys as unknown[]).map((key) => String(key));
+};
+
 const writeReportToIndexedDb = async (report: any) => {
   const db = await openReportDatabase();
   if (!db) return;
 
-  const transaction = db.transaction(REPORT_STORE_NAME, 'readwrite');
-  const store = transaction.objectStore(REPORT_STORE_NAME);
-  await withRequestResult(store.put(report));
+  await writeToReportStore((store) => { store.put(report); });
 };
 
 const deleteReportFromIndexedDb = async (reportId: string) => {
   const db = await openReportDatabase();
   if (!db) return;
 
-  const transaction = db.transaction(REPORT_STORE_NAME, 'readwrite');
-  const store = transaction.objectStore(REPORT_STORE_NAME);
-  await withRequestResult(store.delete(reportId));
+  await writeToReportStore((store) => { store.delete(reportId); });
 };
 
 const clearReportsInIndexedDb = async () => {
@@ -993,6 +1048,58 @@ export const saveCurrentReport = async (report: any, options?: { fromCloudRevisi
 };
 
 /**
+ * The browser could not store this draft. Send it to the cloud anyway, so the work is not
+ * stuck in this tab. The older copy in this browser is marked as behind, so the next time
+ * the report is opened the cloud version is used.
+ */
+export const saveReportToCloudOnly = (report: any) => {
+  const normalized = normalizeReportRecord(report);
+  if (typeof window !== 'undefined') {
+    (window as typeof window & { [VOLATILE_CURRENT_REPORT_KEY]?: any })[VOLATILE_CURRENT_REPORT_KEY] = normalized;
+  }
+  const existing = loadReportHistory().find((entry) => entry.id === normalized.reportId);
+  let historyEntry: ReportHistoryEntry | undefined;
+  try {
+    historyEntry = syncReportToHistory(normalized).find((entry) => entry.id === normalized.reportId);
+  } catch {
+    historyEntry = buildHistoryEntryFromReport(normalized, existing);
+  }
+  if (!historyEntry) return false;
+  const stamp = createSaveStamp();
+  setSyncMeta(normalized.reportId, {
+    baseRevision: getSessionRevision(normalized.reportId),
+    dirty: true,
+    stamp,
+    session: SESSION_ID,
+    savedAt: new Date().toISOString(),
+  });
+  queueCloudReportSync(normalized, historyEntry, stamp, { cloudOnly: true });
+  return true;
+};
+
+/**
+ * The latest version came from the cloud but the browser could not store it. Edit it from
+ * memory: saves still go to the cloud, on top of the revision that was just downloaded.
+ */
+export const openReportWithoutLocalCopy = (report: any, cloudRevision: number) => {
+  const normalized = normalizeReportRecord(report);
+  if (typeof window !== 'undefined') {
+    (window as typeof window & { [VOLATILE_CURRENT_REPORT_KEY]?: any })[VOLATILE_CURRENT_REPORT_KEY] = normalized;
+  }
+  try {
+    localStorage.setItem(CURRENT_REPORT_KEY, JSON.stringify({ reportId: normalized.reportId }));
+    localStorage.setItem(ACTIVE_REPORT_ID_KEY, normalized.reportId);
+  } catch { /* the in-memory copy above is what the editor uses */ }
+  setSessionRevision(normalized.reportId, cloudRevision);
+  const meta = getSyncMeta(normalized.reportId);
+  // Whatever is stored here is older than the cloud: never treat it as the current revision.
+  if (meta && !meta.dirty && meta.baseRevision >= cloudRevision) {
+    setSyncMeta(normalized.reportId, { ...meta, baseRevision: Math.max(0, cloudRevision - 1) });
+  }
+  return normalized;
+};
+
+/**
  * Re-queues the upload of a report whose local edits never reached the cloud
  * (closed tab, lost connection, expired sign-in).
  */
@@ -1035,4 +1142,159 @@ export const markReportAsDownloaded = (reportId: string | undefined) => {
   );
 
   saveReportHistory(updatedHistory);
+};
+
+
+// ---------------------------------------------------------------------------
+// Space used on this computer
+//
+// Every report opened here keeps a full copy (photos included) in the browser's
+// storage so it opens instantly and survives being offline. Left alone those
+// copies pile up for good. Copies that are known to be identical to what the
+// cloud holds can be dropped safely: opening the report again downloads it.
+// Copies with work that is not in the cloud are never dropped.
+// ---------------------------------------------------------------------------
+
+export type LocalCopyState =
+  /** The report open for editing right now. */
+  | 'current'
+  /** Holds edits that have not reached the cloud. */
+  | 'unsynced'
+  /** Identical to (or older than) what the cloud holds; safe to drop. */
+  | 'in-cloud'
+  /** Stored before revisions existed; not yet compared with the cloud. */
+  | 'unverified'
+  /** The cloud has no copy of this report. */
+  | 'local-only';
+
+export interface LocalCopy { id: string; name: string; state: LocalCopyState; savedAt: string; cloudPath?: string; cloudRevision?: number; }
+
+export const isStorageFullError = (error: unknown) => {
+  const anyError = error as any;
+  const name = String(anyError?.name || '');
+  const message = String(anyError?.message || anyError || '');
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || /quota|storage (is )?full|not enough (space|storage)|disk (is )?full/i.test(message);
+};
+
+export const getStorageEstimate = async (): Promise<{ usedMB: number; quotaMB: number } | null> => {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return null;
+    const estimate = await navigator.storage.estimate();
+    return { usedMB: Math.round((estimate.usage || 0) / 1048576), quotaMB: Math.round((estimate.quota || 0) / 1048576) };
+  } catch {
+    return null;
+  }
+};
+
+/** Asks the browser not to clear this site's storage on its own when the disk runs low. Best effort. */
+export const requestPersistentStorage = () => {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) void navigator.storage.persist().catch(() => undefined);
+  } catch {
+    /* ignore */
+  }
+};
+
+export const describeLocalCopies = async (): Promise<LocalCopy[]> => {
+  await ensureReportStorageReady();
+  if (!canUseIndexedDb()) return [];
+  const ids = await listReportIdsInIndexedDb();
+  const history = loadReportHistory();
+  const activeId = sanitizeReportId(localStorage.getItem(ACTIVE_REPORT_ID_KEY));
+
+  return ids.map((id) => {
+    const entry = history.find((item) => item.id === id);
+    const meta = getSyncMeta(id);
+    const cloudRevision = typeof entry?.revision === 'number' ? entry.revision : 0;
+    let state: LocalCopyState;
+    if (id === activeId) state = 'current';
+    else if (meta?.dirty || isReportSyncQueued(id)) state = 'unsynced';
+    else if (!entry?.cloudPath) state = 'local-only';
+    else if (!meta) state = 'unverified';
+    else if (cloudRevision >= meta.baseRevision) state = 'in-cloud';
+    else state = 'unsynced';
+    return { id, name: entry?.name || id, state, savedAt: meta?.savedAt || entry?.updatedAt || entry?.uploadDate || '', cloudPath: entry?.cloudPath, cloudRevision };
+  });
+};
+
+const sha256Hex = async (text: string) => {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  let hex = '';
+  for (let index = 0; index < digest.length; index += 1) hex += digest[index].toString(16).padStart(2, '0');
+  return hex;
+};
+
+/** Removes the copy kept on this computer. The report itself, its cloud copy and its place in the list are untouched. */
+const dropLocalCopy = async (reportId: string) => {
+  await deleteReportFromIndexedDb(reportId);
+  const nextIds = getIndexedReportIds(readRawReportRecords()).filter((id) => sanitizeReportId(id) !== reportId);
+  persistReportIndex(nextIds);
+  removeSyncMeta(reportId);
+};
+
+export interface FreeSpaceResult { removed: number; checked: number; keptUnverified: number; }
+
+/**
+ * Frees space by dropping copies that are safely in the cloud.
+ *
+ * - `keepRecent`: how many of the most recently used safe copies to keep (they reopen instantly).
+ * - `checkOlderCopies`: also look at copies stored before revisions existed. Each is fingerprinted
+ *   and compared with the cloud file; only byte-identical ones are dropped.
+ * - `removeUnverified`: drop the remaining older copies without that proof (the person chose to).
+ */
+export const freeLocalSpace = async (options?: {
+  keepRecent?: number;
+  checkOlderCopies?: boolean;
+  removeUnverified?: boolean;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<FreeSpaceResult> => {
+  const result: FreeSpaceResult = { removed: 0, checked: 0, keptUnverified: 0 };
+  const copies = await describeLocalCopies();
+
+  const safe = copies.filter((copy) => copy.state === 'in-cloud').sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
+  for (const copy of safe.slice(Math.max(0, options?.keepRecent ?? 0))) {
+    await dropLocalCopy(copy.id);
+    result.removed += 1;
+  }
+
+  const older = copies.filter((copy) => copy.state === 'unverified');
+  if (options?.checkOlderCopies) {
+    let done = 0;
+    for (const copy of older) {
+      options.onProgress?.(done, older.length);
+      done += 1;
+      // Only a copy whose cloud file has not been re-saved since can be compared this way.
+      if (!copy.cloudPath || copy.cloudRevision) { result.keptUnverified += 1; continue; }
+      try {
+        const raw = await readRawReportFromIndexedDb(copy.id);
+        if (!raw) continue;
+        const [local, cloud] = await Promise.all([sha256Hex(JSON.stringify(raw)), getCloudFileDigest(copy.cloudPath)]);
+        result.checked += 1;
+        if (cloud.sha256 === local) {
+          await dropLocalCopy(copy.id);
+          result.removed += 1;
+        } else {
+          result.keptUnverified += 1;
+        }
+      } catch (error) {
+        console.warn('Unable to compare a stored copy with the cloud', error);
+        result.keptUnverified += 1;
+      }
+    }
+    options.onProgress?.(older.length, older.length);
+  } else {
+    result.keptUnverified = older.length;
+  }
+
+  if (options?.removeUnverified) {
+    const remaining = (await describeLocalCopies()).filter((copy) => copy.state === 'unverified');
+    for (const copy of remaining) {
+      await dropLocalCopy(copy.id);
+      result.removed += 1;
+    }
+    result.keptUnverified = 0;
+  }
+
+  if (result.removed > 0) emitReportStorageUpdated();
+  return result;
 };

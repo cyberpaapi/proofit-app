@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { loadCurrentReport } from "@/lib/report-storage";
 import { useCloud } from "@/components/CloudGate";
+import { requestPersistentStorage } from "@/lib/report-storage";
 import { getCloudSyncState, getLastSyncFailure, hasPendingCloudSync, type CloudSyncState, type SyncFailure } from "@/lib/cloud-workspace";
 import { Cloud, CloudOff, DoorOpen, FileText, List, LogOut, Ruler, Save, Zap } from "lucide-react";
 
@@ -32,6 +33,7 @@ export function Layout() {
       event.preventDefault();
       event.returnValue = "";
     };
+    requestPersistentStorage();
     window.addEventListener("proofit-cloud-sync-state", handleSyncState);
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
